@@ -2,15 +2,33 @@
 
 Mashq turns maths textbook PDFs or page photos into practice worksheets and quizzes. A teacher reviews every question before it reaches a student.
 
-> **Status:** design stage. No working code yet.
+> **Status:** version 1 is built and tested with an offline stand-in model. It has not yet been tried on real textbook pages with Gemini.
 
-## Planned features (version 1)
+## Run it
+
+Needs Python 3.11 or newer and Google Chrome (used to make the PDFs).
+
+```bash
+cp .env.example .env      # add your GEMINI_API_KEY
+./run.sh                  # then open http://127.0.0.1:8000
+```
+
+To try the screens without a key, run `MASHQ_PROVIDER=fake ./run.sh`. The content is made up.
+
+Run the tests with `.venv/bin/python -m pytest`.
+
+On the Gemini free tier, Google may use what you send. Read the terms and upload no student data.
+
+## Features (version 1)
 
 - Input from PDF, JPG or PNG, with page selection
 - Worksheets or quizzes for maths, grades 1 to 12 (English medium)
+- Questions taken only from the book's exercises, with new values
 - Choice of question count, difficulty mix and question types
+- Automatic switch to another Gemini model, or a backup provider, when one is busy
 - Estimated completion time
 - Answer checking with a second model pass and SymPy
+- Up to five different sheets from the same settings, with a page preview
 - Review, edit and regenerate individual questions
 - Downloadable PDF of the worksheet or quiz, plus a separate answer key
 
@@ -26,7 +44,7 @@ Not in version 1: other subjects, board-style model papers, student accounts, on
 6. **Review** and approve.
 7. **Render** the PDFs.
 
-## Planned stack
+## Stack
 
 | Part | Choice |
 | --- | --- |
@@ -40,17 +58,17 @@ Not in version 1: other subjects, board-style model papers, student accounts, on
 
 ## Roadmap
 
-- [ ] Extraction
-- [ ] Question generation
-- [ ] Verification
-- [ ] PDF export
-- [ ] Web interface
+- [x] Extraction
+- [x] Question generation
+- [x] Verification
+- [x] PDF export
+- [x] Web interface
 - [ ] Deployment to Vercel (hosted database and object storage)
 - [ ] Android client (Capacitor)
 
 The first target is Ubuntu on a laptop.
 
-## Planned layout
+## Layout
 
 ```
 app/
@@ -62,7 +80,7 @@ app/
   static/     web client, KaTeX
   templates/  worksheet, quiz, answer key
 tests/
-docs/ARCHITECTURE.md
+docs/       architecture and build plan
 ```
 
 ## Safety rules for contributors

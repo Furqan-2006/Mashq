@@ -1,0 +1,71 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src data:">
+<link rel="stylesheet" href="/katex/katex.min.css">
+<style>
+  body { font-family: "DejaVu Serif", "Liberation Serif", serif; font-size: {{ profile.print_pt }}pt; color: #000; margin: 0; line-height: 1.45; }
+  h1 { font-size: 1.5em; margin: 0 0 .4em; text-align: center; }
+  .fields { display: flex; gap: 1.5em; margin: .8em 0 .4em; }
+  .fields span { flex: 1; border-bottom: 1px solid #000; }
+  .meta { display: flex; justify-content: space-between; border-bottom: 2px solid #000; padding-bottom: .4em; }
+  .banner { border: 1.5px solid #000; border-left-width: 9px; padding: .25em .7em; font-weight: bold; margin: 1.1em 0 .6em; break-after: avoid; }
+  .question { break-inside: avoid; margin-bottom: .9em; }
+  .instruction { font-style: italic; margin-bottom: .5em; }
+  .head { display: flex; gap: .6em; }
+  .num { font-weight: bold; min-width: 1.8em; }
+  .body { flex: 1; min-width: 0; }
+  .text { white-space: pre-wrap; overflow-wrap: anywhere; }
+  .marks { white-space: nowrap; }
+  .options { display: grid; grid-template-columns: 1fr 1fr; gap: .3em 1em; margin-top: .4em; }
+  .match { border-collapse: collapse; width: 100%; margin-top: .4em; }
+  .match td { padding: .35em .5em; width: 50%; vertical-align: top; }
+  .line { border-bottom: 1px solid #777; height: 2em; }
+  img { max-width: 70%; max-height: 80mm; display: block; margin: .5em 0; }
+  .answer { font-weight: bold; white-space: pre-wrap; }
+  ol.steps { margin: .3em 0; }
+  .source { font-size: .85em; }
+</style>
+</head>
+<body>
+<h1>{{ title }}{% if key %} — Answer key{% endif %}</h1>
+{% if not key %}<div class="fields"><span>Name:</span><span>Class:</span><span>Date:</span></div>{% endif %}
+<div class="meta">
+  <span>Grade {{ grade }} · {{ mode|title }}</span>
+  <span>{% if mode == 'quiz' %}Time limit: {{ minutes }} min · Total marks: {{ total_marks }}{% else %}Suggested time: {{ minutes }} min{% endif %}</span>
+</div>
+{% for section in sections %}
+  <div class="banner">{{ loop.index }}. {{ section.title }}</div>
+  {% for q in section.questions %}
+  <div class="question">
+    {% if q.heading %}<div class="instruction">{{ q.heading }}</div>{% endif %}
+    <div class="head">
+      <span class="num">{{ q.number }}.</span>
+      <div class="body">
+        <div class="text">{{ q.text }}</div>
+        {% if q.image %}<img src="{{ q.image }}" alt="Figure">{% endif %}
+        {% if q.options %}
+          <div class="options">{% for option in q.options %}<div>({{ 'ABCDEF'[loop.index0] }}) {{ option }}</div>{% endfor %}</div>
+        {% endif %}
+        {% if q.rows %}
+          <table class="match">{% for left, right in q.rows %}<tr><td>{{ loop.index }}. {{ left }}</td><td>({{ 'abcdefgh'[loop.index0] }}) {{ right }}</td></tr>{% endfor %}</table>
+        {% endif %}
+        {% if key %}
+          <div class="answer">Answer: {{ q.key_answer }}</div>
+          {% if q.solution_steps %}<ol class="steps">{% for step in q.solution_steps %}<li>{{ step }}</li>{% endfor %}</ol>{% endif %}
+          {% if q.source_page %}<div class="source">Source page {{ q.source_page }}{% if q.topic %}, exercise {{ q.topic }}{% endif %}</div>{% endif %}
+        {% else %}
+          {% for _ in range(q.lines) %}<div class="line"></div>{% endfor %}
+        {% endif %}
+      </div>
+      {% if mode == 'quiz' %}<span class="marks">[{{ q.marks }}]</span>{% endif %}
+    </div>
+  </div>
+  {% endfor %}
+{% endfor %}
+<script src="/katex/katex.min.js"></script>
+<script src="/katex/auto-render.min.js"></script>
+<script src="/math.js"></script>
+</body>
+</html>

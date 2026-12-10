@@ -1,0 +1,104 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mashq</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="katex/katex.min.css">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <h1>Mashq</h1>
+  <button id="history-button" class="quiet">History</button>
+</header>
+<nav id="steps">
+  <button data-step="upload">1 Upload</button>
+  <button data-step="content">2 Content</button>
+  <button data-step="settings">3 Settings</button>
+  <button data-step="review">4 Review</button>
+</nav>
+<div id="notice" role="status" hidden></div>
+<main id="app">
+  <section id="upload">
+    <h2>Add textbook pages</h2>
+    <label>PDF or photos (JPG, PNG)
+      <input id="files" type="file" accept="application/pdf,image/jpeg,image/png" multiple>
+    </label>
+    <div id="sources"></div>
+    <button id="extract" disabled>Read selected pages</button>
+  </section>
+
+  <section id="content" hidden>
+    <h2>Check what was read</h2>
+    <p class="hint">Fix any wrong equations, then tick the topics to cover.</p>
+    <div id="topics"></div>
+    <button id="to-settings">Continue</button>
+  </section>
+
+  <section id="settings" hidden>
+    <h2>Settings</h2>
+    <p class="hint">Questions come only from the exercises on the chosen pages, with new values. Difficulty follows what those exercises offer.</p>
+    <label>Title <input id="title" maxlength="120" placeholder="Uses the first topic if empty"></label>
+    <div class="row">
+      <label>Type
+        <select id="mode"><option value="worksheet">Worksheet</option><option value="quiz">Quiz</option></select>
+      </label>
+      <label>Grade <select id="grade"></select></label>
+    </div>
+    <div class="row">
+      <label>Easy <input id="easy" type="number" min="0" max="40" value="4"></label>
+      <label>Medium <input id="medium" type="number" min="0" max="40" value="4"></label>
+      <label>Hard <input id="hard" type="number" min="0" max="40" value="2"></label>
+    </div>
+    <fieldset><legend>Question types</legend><div id="types"></div></fieldset>
+    <label>Different sheets with these settings <input id="sheets" type="number" min="1" max="5" value="1"></label>
+    <p>Estimated time: <strong id="estimate">–</strong></p>
+    <button id="generate">Generate questions</button>
+  </section>
+
+  <section id="review" hidden>
+    <div id="set-switch" class="row"></div>
+    <div id="summary"></div>
+    <div class="row">
+      <button id="approve-all" class="quiet">Approve all verified</button>
+      <button id="check-rest" class="quiet">Check unchecked</button>
+    </div>
+    <div id="questions"></div>
+    <div class="row">
+      <button id="preview-button" class="quiet">Preview sheet</button>
+      <button id="download-student">Download worksheet</button>
+      <button id="download-key">Download answer key</button>
+    </div>
+  </section>
+
+  <section id="history" hidden>
+    <h2>Past worksheets</h2>
+    <div id="history-list"></div>
+  </section>
+</main>
+
+<dialog id="preview">
+  <div class="row">
+    <button id="preview-student">Sheet</button>
+    <button id="preview-key" class="quiet">Answer key</button>
+    <button id="preview-close" class="quiet">Close</button>
+  </div>
+  <p id="preview-note" class="hint"></p>
+  <div id="preview-pages"></div>
+</dialog>
+
+<dialog id="crop">
+  <p class="hint">Drag over the figure to attach.</p>
+  <select id="crop-page"></select>
+  <div id="crop-area"><img id="crop-image" alt="Source page" draggable="false"><div id="crop-box" hidden></div></div>
+  <div class="row"><button id="crop-save" disabled>Attach</button><button id="crop-cancel" class="quiet">Cancel</button></div>
+</dialog>
+
+<script src="katex/katex.min.js"></script>
+<script src="katex/auto-render.min.js"></script>
+<script src="math.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
