@@ -43,7 +43,8 @@ def _question_out(q: dict) -> dict:
 def config(request: Request):
     settings = _state(request).settings
     return {"bands": all_bands(), "provider": settings.provider, "models": settings.models,
-            "key_missing": settings.provider == "gemini" and not settings.api_key and not settings.backups}
+            "key_missing": settings.provider != "fake" and not (
+                settings.api_key or settings.nvidia or settings.backups)}
 
 
 @router.post("/estimate")
