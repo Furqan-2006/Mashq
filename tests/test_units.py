@@ -1,11 +1,13 @@
 import json
+from pathlib import Path
 
 import httpx
 import pytest
 
+from app.config import Settings, load_settings
 from app.pipeline import estimate, generate, latex, render, safe_math, verify
 from app.pipeline.exercises import parse_exercises
-from app.providers import FakeProvider, ProviderError, TooLarge
+from app.providers import FakeProvider, ProviderError, TooLarge, make_provider
 from app.providers.base import parse_json
 from app.providers.chain import ChainProvider
 from app.providers.gemini import GeminiProvider
@@ -379,3 +381,80 @@ def test_the_books_own_options_are_not_questions():
 def test_a_backup_reads_pages_only_if_given_a_read_model():
     with pytest.raises(ProviderError, match="not set up to read pages"):
         backup(lambda r: httpx.Response(500)).generate_json("extract", "i", {}, {}, b"img")
+
+
+def nemotron(handler, **options):
+    return OpenAICompatibleProvider("https://nvidia.example/v1", "nk", "writer", "eyes", check_model="solver",
+                                    client=httpx.Client(transport=httpx.MockTransport(handler)), **options)
+
+
+def test_nemotron_uses_a_model_per_job_and_thinks_only_when_solving():
+    sent = []
+
+    def handler(request):
+        sent.append(json.loads(request.content))
+        return httpx.Response(200, json={"choices": [{"message": {"content": '{"ok": 1}'}}]})
+
+    provider = nemotron(handler, max_tokens=16384, thinking=True)
+    for task, image in (("extract", b"img"), ("vary", None), ("solve", None)):
+        assert provider.generate_json(task, "i", {}, {}, image) == {"ok": 1}
+    assert [b["model"] for b in sent] == ["eyes", "writer", "solver"]
+    assert [b["chat_template_kwargs"]["enable_thinking"] for b in sent] == [False, False, True]
+    assert all(b["max_tokens"] == 16384 for b in sent)
+
+
+def test_an_option_the_service_rejects_is_dropped():
+    sent = []
+
+    def handler(request):
+        body = json.loads(request.content)
+        sent.append(body)
+        if "chat_template_kwargs" in body:
+            return httpx.Response(400, json={})
+        return httpx.Response(200, json={"choices": [{"message": {"content": '{"ok": 1}'}}]})
+
+    assert nemotron(handler, thinking=True).generate_json("vary", "i", {}, {}) == {"ok": 1}
+    assert len(sent) == 2
+
+
+def test_a_rate_limited_nemotron_hands_over_to_gemini_at_once(monkeypatch):
+    waits = []
+    monkeypatch.setattr("app.providers.openai_compatible.time.sleep", waits.append)
+    limited = nemotron(lambda r: httpx.Response(429, headers={"retry-after": "5"}, json={}), max_waits=0)
+    backup_gemini = gemini(lambda r: httpx.Response(200, json=OK))
+    assert ChainProvider([limited, backup_gemini]).generate_json("vary", "i", {}, {}) == {"ok": 1}
+    assert waits == []
+
+
+def settings_with(**values):
+    base = {"data_dir": Path("."), "provider": "nvidia", "api_key": "", "models": orders(),
+            "host": "127.0.0.1", "port": 0, "token": ""}
+    return Settings(**{**base, **values})
+
+
+NVIDIA = {"base_url": "https://nvidia.example/v1", "api_key": "nk", "model": "m", "read_model": "r",
+          "check_model": ""}
+BACKUP = {"base_url": "https://backup.example/v1", "api_key": "bk", "model": "small", "read_model": ""}
+
+
+def test_provider_order():
+    def names(provider):
+        parts = provider.providers if isinstance(provider, ChainProvider) else [provider]
+        return [getattr(p, "name", "gemini") for p in parts]
+
+    assert names(make_provider(settings_with(nvidia=NVIDIA, api_key="g"))) == ["nvidia.example", "gemini"]
+    assert names(make_provider(settings_with(provider="gemini", nvidia=NVIDIA, api_key="g",
+                                             backups=(BACKUP,)))) == ["gemini", "nvidia.example", "backup.example"]
+    assert names(make_provider(settings_with(nvidia=NVIDIA))) == ["nvidia.example"]
+    assert names(make_provider(settings_with(provider="gemini", api_key="g"))) == ["gemini"]
+
+
+def test_nvidia_key_makes_nemotron_the_default(monkeypatch):
+    for name in ("MASHQ_PROVIDER", "MASHQ_NVIDIA_MODEL", "MASHQ_NVIDIA_READ_MODEL"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr("app.config.ROOT", Path("/nonexistent"))
+    monkeypatch.setenv("NVIDIA_API_KEY", "nk")
+    settings = load_settings()
+    assert settings.provider == "nvidia"
+    assert settings.nvidia["base_url"] == "https://integrate.api.nvidia.com/v1"
+    assert settings.nvidia["read_model"].startswith("nvidia/")

@@ -532,6 +532,6 @@ run(async () => {
   $("grade").value = 9;
   drawTypes();
   show("upload");
-  if (state.config.key_missing) notice("No GEMINI_API_KEY yet. Add it to .env and restart.", true);
+  if (state.config.key_missing) notice("No API key yet. Add NVIDIA_API_KEY or GEMINI_API_KEY to .env and restart.", true);
   if (state.config.provider === "fake") notice("Demo mode: the content is made up and no model is called.");
 });
