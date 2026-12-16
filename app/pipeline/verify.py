@@ -8,6 +8,7 @@ from pydantic import ValidationError
 from ..models.schemas import NumberedSolution, Solution
 from ..providers import Provider, ProviderError, ask_in_parts
 from . import safe_math
+from .latex import to_expression
 
 INSTRUCTIONS = """Solve each maths question on your own and carefully. Treat every question separately and
 return one entry per question with the same 'id'.
@@ -39,7 +40,7 @@ def _text_key(value: str) -> str:
 def values_in(answer: str) -> list[str]:
     """Read values from a typed answer such as '$x = 2$ or $x = 3$'."""
     parts = re.split(r",|;|\bor\b|\band\b", answer.replace("$", ""))
-    return [re.sub(r"^\s*[A-Za-z]\s*=", "", part).strip(" .") for part in parts if part.strip(" .")]
+    return [to_expression(re.sub(r"^\s*[A-Za-z]\s*=", "", part).strip(" .")) for part in parts if part.strip(" .")]
 
 
 def _compare(question: dict, solution: Solution, values: list[str]) -> bool | None:
@@ -79,6 +80,9 @@ def _as_sent(question: dict, number: int) -> dict:
 
 
 def _judge(question: dict, solution: Solution) -> tuple[str, str]:
+    if question["type"] == "mcq" and safe_math.all_different(
+            [to_expression(o) for o in question["options"]]) is False:
+        return "mismatch", "Two of the options are equal, so there may be two right answers."
     if not solution.solvable:
         return "manual", "The second solver could not solve this as written."
 

@@ -6,7 +6,8 @@ item is exactly what is on the Content screen.
 import re
 
 HEADING = re.compile(r"^\s*(#+\s*)?((review|miscellaneous|revision)\s+)?(exercises?\b.*)$", re.I)
-NUMBERED = re.compile(r"^\s*(?:\*\*)?(\d{1,2})[.)](?:\*\*)?\s+(.*)$")
+NUMBERED = re.compile(r"^\s*(?:\*\*)?(\d{1,2})[.)](?:\*\*)?(?:\s+(.*))?$")  # a bare "6." is a number too
+JUST_A_NUMBER = re.compile(r"^\s*\d{1,2}[.)]?\s*$")
 CHOOSE = re.compile(r"correct (answer|option)|\bchoose\b|\bencircle\b", re.I)
 # (i), (ii), (a) ... at the start of a line or after a space.
 LABEL = re.compile(r"(?:^|(?<=\s))\(([ivx]{1,5}|[a-h])\)(?=\s|\$)")
@@ -32,24 +33,32 @@ def _is_option_list(question: dict) -> bool:
 
 
 def parse_exercises(title: str, markdown: str, page: int) -> list[dict]:
+    """Items under an exercise heading. Without one, numbered questions that have sub-parts."""
+    return (_parse(title, markdown, page, "exercise" in title.lower())
+            or [item for item in _parse(title, markdown, page, None) if "(" in item["ref"]])
+
+
+def _parse(title: str, markdown: str, page: int, inside: bool | None) -> list[dict]:
+    """inside: whether the text starts within an exercise. None ignores headings."""
     markdown = re.sub(r"&[a-z]+;", "   ", markdown)
-    inside = "exercise" in title.lower()
+    ignore_headings = inside is None
     questions: list[dict] = []  # {number, lead, parts: [[label, text]]}
     current = None
     heading = ""  # the last numbered instruction that asked to choose an answer
     for line in markdown.replace("**", "").splitlines():
         if line.lstrip().startswith("#") or HEADING.match(line) and len(line) < 40:
-            inside, current = bool(HEADING.match(line)), None
+            inside, current = ignore_headings or bool(HEADING.match(line)), None
             continue
-        if not inside or not line.strip() or line.lstrip().startswith("|"):
+        if not (inside or ignore_headings) or not line.strip() or line.lstrip().startswith("|"):
             continue
         numbered = NUMBERED.match(line)
         if numbered:
-            if CHOOSE.search(numbered[2]):
-                heading = numbered[2]
-            current = {"number": numbered[1], "lead": "", "parts": [], "heading": heading or numbered[2]}
+            text = numbered[2] or ""
+            if CHOOSE.search(text):
+                heading = text
+            current = {"number": numbered[1], "lead": "", "parts": [], "heading": heading or text}
             questions.append(current)
-            line = numbered[2]
+            line = text
         if current is None:
             continue
         pieces = LABEL.split(line)  # [before, label, text, label, text, ...]
@@ -69,7 +78,7 @@ def parse_exercises(title: str, markdown: str, page: int) -> list[dict]:
         entries = ([(f"{q['number']}({label})", q["lead"], text) for label, text in parts] if parts
                    else [(q["number"], "", q["lead"])])
         for ref, instruction, item in entries:
-            if item and "unreadable" not in item.lower():
+            if item and not JUST_A_NUMBER.match(item) and "unreadable" not in item.lower():
                 found.append({"ref": ref, "instruction": instruction, "item": item, "topic": title,
                               "page": page, "difficulty": _difficulty(instruction, item)})
     return found

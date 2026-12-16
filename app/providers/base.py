@@ -7,6 +7,10 @@ class ProviderError(RuntimeError):
     """A model call failed. The message is safe to show to the user."""
 
 
+class NotSupported(ProviderError):
+    """This provider does not do this kind of task."""
+
+
 class TooLarge(ProviderError):
     """The request is bigger than a provider accepts. Sending it in parts may work."""
 
@@ -45,8 +49,11 @@ LOST_ESCAPES = {"\b": "\\b", "\f": "\\f", "\t": "\\t", "\r": "\\r"}
 
 
 def repair_latex(value):
+    """Restore lost backslashes and use $ for all maths."""
     if isinstance(value, str):
-        return re.sub(r"[\x08\x0c\t\r](?=[A-Za-z])", lambda m: LOST_ESCAPES[m[0]], value)
+        value = re.sub(r"[\x08\x0c\t\r](?=[A-Za-z])", lambda m: LOST_ESCAPES[m[0]], value)
+        value = re.sub(r"(?<!\\)\\\(\s*(.+?)\s*\\\)", r"$\1$", value, flags=re.S)
+        return re.sub(r"(?<!\\)\\\[\s*(.+?)\s*\\\]", r"$$\1$$", value, flags=re.S)
     if isinstance(value, list):
         return [repair_latex(v) for v in value]
     if isinstance(value, dict):

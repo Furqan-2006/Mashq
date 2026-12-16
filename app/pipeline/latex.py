@@ -50,3 +50,28 @@ def delimit_question(q: dict) -> dict:
             "options": [delimit(o) for o in q["options"]],
             "solution_steps": [delimit(s) for s in q["solution_steps"]],
             "pairs": [{k: delimit(v) for k, v in p.items()} for p in q["pairs"]]}
+
+
+def to_expression(text: str) -> str:
+    """Turn simple LaTeX such as \frac{3x^{2}}{4} into 3*x**2/4 style text.
+
+    Anything it does not understand is left in place, and the whitelist parser rejects it.
+    """
+    text = text.replace("$", "").strip()
+    text = re.sub(r"\\(left|right|,|;|!|quad)(?![a-z])", "", text)
+    text = re.sub(r"\\[dt]frac", r"\\frac", text)
+    for _ in range(6):  # innermost braces first
+        text = re.sub(r"\\sqrt\{([^{}]*)\}", r" sqrt(\1)", text)
+        text = re.sub(r"\\frac\{([^{}]*)\}\{([^{}]*)\}", r"((\1)/(\2))", text)
+        text = re.sub(r"\^\{([^{}]*)\}", r"^(\1)", text)
+    text = re.sub(r"\\(times|cdot)(?![a-z])", "*", text).replace("\\pi", " pi ")
+    words = re.sub(r"sqrt|pi", " ", text)
+    if "\\" in text or re.search(r"[A-Za-z]{4,}", words):
+        return text
+    tokens = re.findall(r"sqrt|pi|\d+\.?\d*|\.\d+|[A-Za-z]|\*\*|\S", text)
+    out = []
+    for token in tokens:
+        if out and re.match(r"[\w(.]", token) and re.match(r"[\w).]", out[-1][-1]) and out[-1] != "sqrt":
+            out.append("*")
+        out.append(token)
+    return "".join(out)

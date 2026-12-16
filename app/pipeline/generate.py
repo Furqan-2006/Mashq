@@ -4,6 +4,7 @@
 2. The model rewrites each chosen item with new values. The book's instruction is copied by
    this code, and an item whose wording changed is rejected.
 """
+import logging
 import re
 
 from pydantic import ValidationError
@@ -34,7 +35,8 @@ same 'id'.
 - Choose numbers that give a sensible answer at this grade, and differ from anything in 'avoid'.
 - 'type': use the task's 'preferred_type' unless the task cannot sensibly be asked that way,
   then another of its 'allowed_types'.
-- mcq: 4 distinct 'options', 'correct_option' is the 0-based index of the only right one. Each
+- mcq: 4 distinct 'options', 'correct_option' is the 0-based index of the only right one. No
+  two options may be equal in value, even if written differently. Each
   option answers everything the instruction asks: for 'convert and classify', give both the
   converted value and the class. If the task has 'true_false', the options are exactly
   ["True", "False"].
@@ -44,6 +46,8 @@ same 'id'.
 - 'answer_values': if the answer is numbers or algebraic expressions, list them in plain
   calculator syntax (3/4, 2*x+1, sqrt(2)), with explicit * and no units. Otherwise leave empty.
 - Set 'needs_figure' to true if it cannot be answered without a diagram."""
+
+log = logging.getLogger("uvicorn.error")
 
 
 def plain(text: str) -> str:
@@ -177,6 +181,8 @@ def allowed_types(source: dict, types: list[str]) -> list[str]:
         return [t for t in allowed if t in ("fill_blank", "short")][:1]
     if is_drawing(source):
         return [t for t in allowed if t in ("short", "long")][:1]
+    if re.search(r"\bprove\b|\bshow that\b|\bverify\b", wording):  # the working is the answer
+        allowed = [t for t in allowed if t != "mcq"] or allowed
     if not re.search(r"\bprove\b|\bshow that\b", wording):
         allowed = [t for t in allowed if t != "proof"]
     if source["difficulty"] == "easy" and len(allowed) > 1:
@@ -262,6 +268,9 @@ def generate_questions(provider: Provider, grade: int, exercises: list[dict], co
             accepted.append(record)
             del pending[variant.id]
 
+    if pending:
+        log.warning("Only %d of %d questions came back usable; the rest were not valid variants of their exercises",
+                    len(accepted), len(accepted) + len(pending))
     if not accepted:
         raise ProviderError("No usable questions came back. Try again or change the settings.")
     accepted.sort(key=lambda r: (types.index(r["type"]), LEVELS.index(r["difficulty"])))

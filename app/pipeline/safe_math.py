@@ -81,7 +81,9 @@ def _build(node):
         if right == 0:
             raise Rejected("division by zero")
         return left / right
-    if right.is_number and not abs(sp.N(right)) <= MAX_EXPONENT:
+    # Powers of a bare letter are never expanded, so they can be larger.
+    limit = 1000 if left.is_Symbol else MAX_EXPONENT
+    if right.is_number and not abs(sp.N(right)) <= limit:
         raise Rejected("exponent too large")
     return left ** right
 
@@ -94,8 +96,10 @@ def _same(a, b) -> bool:
     difference = a - b
     if difference.free_symbols:
         return False
-    # Allow answers rounded to about three decimal places.
-    return bool(abs(sp.N(difference)) < 0.0006 * max(1, abs(sp.N(a)) / 100))
+    # Allow answers rounded to about three decimal places, but never treat two different
+    # tiny numbers as equal.
+    gap, size = abs(sp.N(difference)), max(abs(sp.N(a)), abs(sp.N(b)))
+    return bool(gap < 0.0006 * max(1, size / 100) and gap <= 0.01 * size)
 
 
 def _same_set(left: list, right: list) -> bool:
@@ -107,6 +111,8 @@ def _run(job: dict) -> bool | None:
     import sympy as sp
 
     values = [_build(parse_tree(v)) for v in job["values"]]
+    if job["kind"] == "distinct":
+        return not any(_same(a, b) for i, a in enumerate(values) for b in values[:i])
     if job["kind"] == "compare":
         return _same_set(values, [_build(parse_tree(v)) for v in job["others"]])
     if job["kind"] == "evaluate":
@@ -145,6 +151,18 @@ def values_match(first: list[str], second: list[str]) -> bool | None:
     if not first or not second:
         return None
     return _call({"kind": "compare", "values": first, "others": second})
+
+
+def all_different(values: list[str]) -> bool | None:
+    """False if two of the expressions are equal. Entries that are not maths are ignored."""
+    usable = []
+    for value in values:
+        try:
+            parse_tree(value)
+            usable.append(value)
+        except Rejected:
+            pass
+    return _call({"kind": "distinct", "values": usable}) if len(usable) > 1 else None
 
 
 def check_problem(kind: str, expression: str, variable: str, values: list[str]) -> bool | None:

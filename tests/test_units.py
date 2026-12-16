@@ -1,17 +1,19 @@
 import json
+import time
 from pathlib import Path
 
 import httpx
 import pytest
 
 from app.config import Settings, load_settings
-from app.pipeline import estimate, generate, latex, render, safe_math, verify
+from app.pipeline import estimate, extract, generate, latex, render, safe_math, verify
 from app.pipeline.exercises import parse_exercises
 from app.providers import FakeProvider, ProviderError, TooLarge, make_provider
-from app.providers.base import parse_json
+from app.providers.base import parse_json, repair_latex
 from app.providers.chain import ChainProvider
 from app.providers.gemini import GeminiProvider
 from app.providers.openai_compatible import OpenAICompatibleProvider
+from app.providers.pool import PoolProvider
 
 
 def question(**changes):
@@ -261,7 +263,8 @@ def test_changing_a_constant_is_not_a_value_change():
     ("Tick (\\checkmark) the correct statements.", "easy", ["mcq", "short"]),
     ("Simplify the following.", "easy", ["mcq", "short"]),
     ("Fill the following blanks.", "easy", ["short"]),
-    ("Prove the following.", "hard", ["mcq", "short", "long", "proof"]),
+    ("Prove the following.", "hard", ["short", "long", "proof"]),
+    ("Verify that the following hold.", "hard", ["short", "long"]),
 ])
 def test_types_fit_the_exercise(instruction, difficulty, expected):
     source = {"instruction": instruction, "item": "$\\frac{1}{2}$", "difficulty": difficulty}
@@ -458,3 +461,304 @@ def test_nvidia_key_makes_nemotron_the_default(monkeypatch):
     assert settings.provider == "nvidia"
     assert settings.nvidia["base_url"] == "https://integrate.api.nvidia.com/v1"
     assert settings.nvidia["read_model"].startswith("nvidia/")
+
+
+def test_a_reply_that_trickles_forever_is_abandoned(monkeypatch):
+    monkeypatch.setattr("app.providers.openai_compatible.DEADLINE_SECONDS", 0.05)
+
+    def trickle():
+        while True:
+            time.sleep(0.01)
+            yield b" "
+
+    with pytest.raises(ProviderError, match="ReadTimeout"):
+        backup(lambda r: httpx.Response(200, content=trickle())).generate_json("solve", "i", {}, {})
+
+
+def test_openrouter_reads_without_reasoning_and_explains_payment_errors():
+    bodies = []
+
+    def handler(request):
+        bodies.append(json.loads(request.content))
+        return httpx.Response(402, json={})
+
+    router = OpenAICompatibleProvider("https://openrouter.ai/api/v1", "k", "m", "m",
+                                      httpx.Client(transport=httpx.MockTransport(handler)))
+    with pytest.raises(ProviderError, match="end in :free"):
+        router.generate_json("extract", "i", {}, {}, b"img")
+    assert bodies[0]["reasoning"] == {"enabled": False}
+
+
+def test_tiny_numbers_are_not_all_equal():
+    assert safe_math.values_match(["-0.000001"], ["-10**-18"]) is False
+    assert safe_math.values_match(["0.083"], ["1/12"]) is True
+
+
+@pytest.mark.parametrize("text, same_as", [
+    (r"$m^{140}$", "m**140"), (r"$\frac{3^{7}}{4^{7}}$", "(3/4)**7"), (r"$10x^{6} y^{9}$", "10*x**6*y**9"),
+    (r"$5(\sqrt{3} - \sqrt{2})$", "5*sqrt(3)-5*sqrt(2)"), (r"$2\pi r$", "2*pi*r"), ("0.375", "3/8"),
+])
+def test_latex_answers_can_be_compared(text, same_as):
+    assert safe_math.values_match([latex.to_expression(text)], [same_as]) is True
+
+
+def test_words_are_not_turned_into_maths():
+    with pytest.raises(safe_math.Rejected):
+        safe_math.parse_tree(latex.to_expression("Rational number"))
+
+
+def test_two_equal_options_are_flagged():
+    q = question(type="mcq", options=[r"$\left(\frac{3}{4}\right)^{7}$", "$1$", r"$\frac{3^{7}}{4^{7}}$", "$2$"],
+                 correct_option=0, answer="a")
+    status, note = verify.verify_questions(Scripted(solve=[{"id": 0, "correct_option": 0}]), [q])[0]
+    assert status == "mismatch" and "equal" in note
+
+
+def test_paren_delimiters_become_dollars():
+    assert repair_latex(r"Solve \( x+1 \) and \[y\]") == "Solve $x+1$ and $$y$$"
+
+
+def test_continued_exercise_without_a_heading_is_found():
+    text = "4. Verify the following.\n(i) $2+3i$\n(ii) $1-i$\n\n### Theory\n1. A plain numbered remark."
+    assert [e["ref"] for e in parse_exercises("Conjugates", text, 23)] == ["4(i)", "4(ii)"]
+
+
+def test_a_malformed_page_reply_is_retried():
+    class Flaky:
+        replies = [{"topics": "oops"}, {"topics": [{"title": "T", "markdown": "m"}]}]
+
+        def generate_json(self, *args):
+            return self.replies.pop(0)
+
+    assert extract.extract_page(Flaky(), b"").topics[0].title == "T"
+
+
+POOLS = {"read": ("eyes-1", "eyes-2"), "write": ("w-1", "w-2"), "check": ("c-1",)}
+
+
+def pool_with(answers, **options):
+    """answers: model -> status code (200 answers). Returns the pool and the models asked, in order."""
+    asked = []
+
+    def handler(request):
+        model = json.loads(request.content)["model"]
+        asked.append(model)
+        if answers.get(model, 200) == 200:
+            return httpx.Response(200, json={"choices": [{"message": {"content": '{"ok": 1}'}}]})
+        return httpx.Response(answers[model], json={})
+
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    return PoolProvider("k", POOLS, client=client, **options), asked
+
+
+def test_each_job_uses_its_own_pool():
+    pool, asked = pool_with({})
+    for task, image in (("extract", b"img"), ("exercises", None), ("solve", None)):
+        assert pool.generate_json(task, "i", {}, {}, image) == {"ok": 1}
+    assert asked == ["eyes-1", "w-1", "c-1"]
+
+
+def test_a_busy_model_hands_over_and_then_rests():
+    pool, asked = pool_with({"eyes-1": 429})
+    pool.generate_json("extract", "i", {}, {}, b"img")
+    pool.generate_json("extract", "i", {}, {}, b"img")
+    assert asked == ["eyes-1", "eyes-2", "eyes-2"]  # the second page skips the resting model
+
+
+def test_a_rested_model_is_tried_again():
+    pool, asked = pool_with({"eyes-1": 503}, rest=0)
+    pool.generate_json("extract", "i", {}, {}, b"img")
+    pool.generate_json("extract", "i", {}, {}, b"img")
+    assert asked == ["eyes-1", "eyes-2", "eyes-1", "eyes-2"]
+
+
+def test_resting_models_are_used_when_nothing_else_is_left():
+    pool, asked = pool_with({"c-1": 503})
+    with pytest.raises(ProviderError, match="error 503"):
+        pool.generate_json("solve", "i", {}, {})
+    with pytest.raises(ProviderError):
+        pool.generate_json("solve", "i", {}, {})
+    assert asked == ["c-1", "c-1"]  # not given up on, only tried last
+
+
+def test_a_model_that_wants_payment_rests_longer():
+    pool, _ = pool_with({"w-1": 402})
+    pool.generate_json("vary", "i", {}, {})
+    assert pool.resting_until["w-1"] - time.monotonic() > 600
+
+
+def test_every_model_failing_names_each_one():
+    pool, _ = pool_with({"w-1": 503, "w-2": 429})
+    with pytest.raises(ProviderError, match="w-1.*w-2"):
+        pool.generate_json("vary", "i", {}, {})
+
+
+def test_a_pool_without_models_for_a_job_is_skipped():
+    pool = PoolProvider("k", {"write": ("w",)})
+    with pytest.raises(ProviderError, match="no models"):
+        pool.generate_json("extract", "i", {}, {}, b"img")
+
+
+def clean_env(monkeypatch):
+    for name in ("MASHQ_PROVIDER", "OPENROUTER_API_KEY", "MASHQ_POOL_READ", "MASHQ_POOL_WRITE",
+                 "MASHQ_POOL_CHECK", "MASHQ_BACKUP_URL", "MASHQ_BACKUP_KEY", "MASHQ_BACKUP_MODEL",
+                 "MASHQ_BACKUP2_URL", "MASHQ_BACKUP2_KEY", "MASHQ_BACKUP2_MODEL", "MASHQ_BACKUP2_READ_MODEL",
+                 "NVIDIA_API_KEY"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr("app.config.ROOT", Path("/nonexistent"))
+
+
+def test_an_openrouter_key_makes_a_pool_with_default_models(monkeypatch):
+    clean_env(monkeypatch)
+    monkeypatch.setenv("OPENROUTER_API_KEY", "ok")
+    pools = load_settings().openrouter["pools"]
+    assert set(pools) == {"read", "write", "check"} and all(pools.values())
+    assert len(pools["write"]) > 1 and len(pools["check"]) > 1
+
+
+def test_the_pool_can_be_set_by_hand(monkeypatch):
+    clean_env(monkeypatch)
+    monkeypatch.setenv("OPENROUTER_API_KEY", "ok")
+    monkeypatch.setenv("MASHQ_POOL_READ", "a/one:free, b/two")
+    assert load_settings().openrouter["pools"]["read"] == ("a/one:free", "b/two")
+
+
+def test_an_openrouter_backup_becomes_the_pool_and_keeps_its_models_first(monkeypatch):
+    clean_env(monkeypatch)
+    monkeypatch.setenv("MASHQ_BACKUP2_URL", "https://openrouter.ai/api/v1")
+    monkeypatch.setenv("MASHQ_BACKUP2_KEY", "ok")
+    monkeypatch.setenv("MASHQ_BACKUP2_MODEL", "mine/writer")
+    monkeypatch.setenv("MASHQ_BACKUP2_READ_MODEL", "mine/reader")
+    settings = load_settings()
+    assert settings.backups == ()  # no second, separate OpenRouter provider
+    assert settings.openrouter["api_key"] == "ok"
+    assert settings.openrouter["pools"]["read"][0] == "mine/reader"
+    assert settings.openrouter["pools"]["write"][0] == "mine/writer"
+
+
+def test_the_pool_comes_after_other_backups():
+    settings = settings_with(provider="backup", backups=(BACKUP,), api_key="g",
+                             openrouter={"api_key": "ok", "pools": POOLS})
+    names = [getattr(p, "name", "gemini") for p in make_provider(settings).providers]
+    assert names == ["backup.example", "openrouter.ai pool", "gemini"]
+
+
+def test_a_local_model_reads_pages_over_plain_http_on_this_computer():
+    sent = []
+
+    def handler(request):
+        sent.append((str(request.url), json.loads(request.content)["model"]))
+        return httpx.Response(200, json={"choices": [{"message": {"content": '{"ok": 1}'}}]})
+
+    local = OpenAICompatibleProvider("http://localhost:11434/v1", "local", "writer", "eyes",
+                                     client=httpx.Client(transport=httpx.MockTransport(handler)))
+    assert local.generate_json("extract", "i", {}, {}, b"img") == {"ok": 1}
+    assert sent == [("http://localhost:11434/v1/chat/completions", "eyes")]
+
+
+def test_a_local_model_gets_longer_than_a_cloud_one(monkeypatch):
+    monkeypatch.setattr("app.providers.openai_compatible.DEADLINE_SECONDS", 0.05)
+
+    def slow():
+        for _ in range(8):
+            time.sleep(0.01)
+            yield b" "
+        yield b'{"choices": [{"message": {"content": "{\\"ok\\": 1}"}}]}'
+
+    client = httpx.Client(transport=httpx.MockTransport(lambda r: httpx.Response(200, content=slow())))
+    patient = OpenAICompatibleProvider("http://localhost:11434/v1", "local", "m", "m", client=client, deadline=5)
+    assert patient.generate_json("vary", "i", {}, {}) == {"ok": 1}
+    impatient = OpenAICompatibleProvider("https://x.example/v1", "k", "m", "m", client=client, max_waits=0)
+    with pytest.raises(ProviderError, match="could not be reached"):
+        impatient.generate_json("vary", "i", {}, {})
+
+
+def test_local_settings_and_order(monkeypatch):
+    clean_env(monkeypatch)
+    monkeypatch.delenv("MASHQ_LOCAL_READ_MODEL", raising=False)
+    assert load_settings().local is None
+    monkeypatch.setenv("MASHQ_LOCAL_READ_MODEL", "vision:4b")
+    local = load_settings().local
+    assert local["base_url"] == "http://localhost:11434/v1" and local["model"] == "vision:4b"
+
+    def names(provider):
+        return [getattr(p, "name", "gemini") for p in provider.providers]
+
+    assert names(make_provider(settings_with(provider="gemini", api_key="g", local=local))) == ["gemini", "localhost"]
+    assert names(make_provider(settings_with(provider="local", api_key="g", local=local))) == ["localhost", "gemini"]
+    with pytest.raises(ValueError, match="MASHQ_LOCAL_READ_MODEL"):
+        make_provider(settings_with(provider="local", api_key="g"))
+
+
+def test_hybrid_reads_locally_and_uses_the_cloud_for_the_rest():
+    asked = []
+
+    def serving(name, status=200):
+        def handler(request):
+            asked.append(name)
+            if status != 200:
+                return httpx.Response(status, json={})
+            return httpx.Response(200, json={"choices": [{"message": {"content": '{"ok": 1}'}}]})
+        return httpx.Client(transport=httpx.MockTransport(handler))
+
+    local = OpenAICompatibleProvider("http://localhost:11434/v1", "local", "m", "m", client=serving("local"))
+    cloud = OpenAICompatibleProvider("https://backup.example/v1", "bk", "m", "m", client=serving("cloud"))
+    from app.providers.chain import SplitProvider
+    hybrid = SplitProvider(ChainProvider([local, cloud]), ChainProvider([cloud, local]))
+    for task, image in (("extract", b"img"), ("exercises", None), ("solve", None)):
+        hybrid.generate_json(task, "i", {}, {}, image)
+    assert asked == ["local", "cloud", "cloud"]
+
+
+def test_hybrid_falls_back_to_a_cloud_reader_when_local_fails():
+    local = OpenAICompatibleProvider("http://localhost:11434/v1", "local", "m", "m",
+                                     client=httpx.Client(transport=httpx.MockTransport(lambda r: httpx.Response(500))))
+    cloud = OpenAICompatibleProvider("https://x.example/v1", "k", "m", "m", client=httpx.Client(
+        transport=httpx.MockTransport(lambda r: httpx.Response(200, json={"choices": [{"message": {"content": '{"ok": 1}'}}]}))))
+    from app.providers.chain import SplitProvider
+    assert SplitProvider(ChainProvider([local, cloud]), cloud).generate_json("extract", "i", {}, {}, b"i") == {"ok": 1}
+
+
+def test_hybrid_settings_build_two_orders():
+    local = {"base_url": "http://localhost:11434/v1", "api_key": "local", "read_model": "m", "model": "m"}
+    provider = make_provider(settings_with(provider="hybrid", api_key="g", backups=(BACKUP,), local=local))
+    names = lambda p: [getattr(x, "name", "gemini") for x in p.providers]
+    assert names(provider.reading) == ["localhost", "backup.example", "gemini"]
+    assert names(provider.other) == ["backup.example", "gemini", "localhost"]
+    with pytest.raises(ValueError, match="hybrid needs"):
+        make_provider(settings_with(provider="hybrid", api_key="g"))
+
+
+def test_a_note_after_a_value_in_the_env_file_is_ignored(tmp_path, monkeypatch):
+    (tmp_path / ".env").write_text(
+        'MASHQ_LOCAL_READ_MODEL=vision:4b\nMASHQ_LOCAL_MODEL=  # empty: the same\n'
+        'MASHQ_LOCAL_TIMEOUT=900  # seconds\nMASHQ_TOKEN="a #b"\n')
+    for name in ("MASHQ_LOCAL_READ_MODEL", "MASHQ_LOCAL_MODEL", "MASHQ_LOCAL_TIMEOUT", "MASHQ_TOKEN"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr("app.config.ROOT", tmp_path)
+    settings = load_settings()
+    assert settings.local["model"] == "vision:4b" and settings.local["deadline"] == 900
+    assert settings.token == "a #b"
+
+
+def test_an_empty_numbered_line_does_not_swallow_the_next_number():
+    text = "### Exercises\n\n1.  \n2.  \n3.  \n4.  \n5.  \n6.\n(i)  \n(ii)  \n"
+    assert parse_exercises("Exercise questions", text, 90) == []
+
+
+def test_a_numbered_question_after_empty_ones_is_still_found():
+    text = "### Exercises\n\n1.  \n2. Factorize $x^2-1$\n6.\n"
+    assert [e["item"] for e in parse_exercises("Exercise 4", text, 90)] == ["Factorize $x^2-1$"]
+
+
+def test_the_services_own_error_message_is_shown():
+    body = {"error": {"message": "request exceeds\nthe available context size (4096 tokens)"}}
+    provider = backup(lambda r: httpx.Response(500, json=body))
+    with pytest.raises(ProviderError, match=r"error 500 for small \(request exceeds the available context"):
+        provider.generate_json("vary", "i", {}, {})
+
+
+def test_a_context_too_small_for_the_page_is_reported_as_too_large():
+    body = {"error": {"message": "request (4327 tokens) exceeds the available context size (4096 tokens)"}}
+    with pytest.raises(TooLarge):
+        backup(lambda r: httpx.Response(400, json=body)).generate_json("vary", "i", {}, {})
