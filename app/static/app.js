@@ -5,7 +5,7 @@ const $ = (id) => document.getElementById(id);
 const PARALLEL_PAGES = 3;
 const TYPE_NAMES = { mcq: "Multiple choice", fill_blank: "Fill in the blank", matching: "Matching",
   short: "Short", word_problem: "Word problem", long: "Long", proof: "Proof / derivation" };
-const state = { config: null, sources: [], pages: [], worksheet: null, busy: false };
+const state = { config: null, sources: [], pages: [], worksheet: null, busy: false, stop: false };
 
 function el(tag, props = {}, ...children) {
   const node = Object.assign(document.createElement(tag), props);
@@ -29,28 +29,78 @@ async function api(path, options = {}) {
   const response = await fetch("api" + path, { ...options, headers });
   if (!response.ok) {
     let detail = `Request failed (${response.status})`;
+    let body = {};
     try {
-      const body = await response.json();
+      body = await response.json();
       if (typeof body.detail === "string") detail = body.detail;
       else if (body.detail) detail = body.detail.map((d) => d.msg).join("; ");
     } catch { /* not JSON */ }
-    throw new Error(detail);
+    // retry and wait come from the server: whether waiting may help, and for how long.
+    throw Object.assign(new Error(detail), { status: response.status, kind: body.kind, retry: !!body.retry, wait: body.wait });
   }
   return options.raw ? response : response.json();
+}
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const MAX_TRIES = 6;
+
+// The first sentence of an error, without the technical details.
+function shortReason(error) {
+  return error.message.replace(/^.*? failed\. /, "").split(" (Details")[0];
+}
+
+// Wait and try again when a model is busy or slow, and say so. Permanent problems fail at once.
+async function withRetry(label, action) {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await action();
+    } catch (error) {
+      if (!error.retry || attempt >= MAX_TRIES || state.stop) throw error;
+      const wait = Math.min(120, (error.wait || 30) * Math.min(attempt, 3));
+      for (let left = wait; left > 0 && !state.stop; left--) {
+        notice(`${label}: ${shortReason(error)}\nTrying again in ${left} s (attempt ${attempt + 1} of ${MAX_TRIES}). Press Stop to cancel.`);
+        await sleep(1000);
+      }
+      if (state.stop) throw error;
+    }
+  }
+}
+
+// Ask the teacher. The last button is the way out. Resolves to the number of the button pressed.
+function choose(message, buttons) {
+  return new Promise((resolve) => {
+    const dialog = $("ask");
+    $("ask-text").textContent = message;
+    $("ask-buttons").replaceChildren(...buttons.map((label, i) => {
+      const button = el("button", { textContent: label, className: i === 0 ? "" : "quiet" });
+      button.addEventListener("click", () => { dialog.close(); resolve(i); });
+      return button;
+    }));
+    dialog.addEventListener("cancel", () => resolve(buttons.length - 1), { once: true });
+    dialog.showModal();
+  });
+}
+
+function describeRejected(rejected) {
+  const parts = Object.entries(rejected || {}).map(([reason, count]) => `${count} ${reason}`);
+  return parts.length ? `Not usable: ${parts.join("; ")}.` : "";
 }
 
 // Run one slow action at a time and show any error.
 async function run(action) {
   if (state.busy) return;
   state.busy = true;
+  state.stop = false;
+  $("stop").hidden = false;
   document.body.style.cursor = "progress";
   try {
     notice("");
     await action();
   } catch (error) {
-    notice(error.message, true);
+    notice(state.stop ? "Stopped." : error.message, true);
   } finally {
     state.busy = false;
+    $("stop").hidden = true;
     document.body.style.cursor = "";
   }
 }
@@ -109,34 +159,63 @@ $("files").addEventListener("change", () => run(async () => {
 }));
 
 $("extract").addEventListener("click", () => run(async () => {
-  const jobs = state.sources.flatMap((s) => parseRange(s.range, s.page_count).map((n) => [s, n]));
+  let jobs = state.sources.flatMap((s) => parseRange(s.range, s.page_count).map((n) => [s, n]));
+  const limit = state.config.limits.pages_per_read;
   if (!jobs.length) throw new Error("Choose at least one page.");
-  if (jobs.length > 30) throw new Error("Choose 30 pages or fewer at a time.");
+  if (jobs.length > limit) {
+    throw new Error(`You chose ${jobs.length} pages. Choose ${limit} or fewer at a time: shorter runs are quicker to review and less likely to hit model limits. You can read more afterwards.`);
+  }
+  // A long job is explained first, so the teacher can shorten it.
+  const plan = await api("/plan/read", { method: "POST", json: { pages: jobs.length } });
+  if (!plan.ok) {
+    const pick = await choose(plan.message, [`Read the first ${plan.fit} pages`, `Read all ${jobs.length} anyway`, "Cancel"]);
+    if (pick === 2) return;
+    if (pick === 0) jobs = jobs.slice(0, plan.fit);
+  }
+  const parallel = state.config.parallel_pages;
   const results = new Array(jobs.length); // keeps the chosen page order
+  const failures = [];
   let next = 0;
-  let done = 0;
-  let failure = null;
-  const progress = () => notice(`Reading pages: ${done} of ${jobs.length} done…`);
+  const started = Date.now();
+  const progress = () => {
+    const done = results.filter(Boolean).length;
+    const left = jobs.length - done - failures.length;
+    const seconds = done ? ((Date.now() - started) / 1000 / done) * left / parallel : plan.minutes * 60;
+    const eta = seconds > 90 ? `about ${Math.round(seconds / 60)} min left` : left ? "under 2 min left" : "";
+    notice(`Reading pages: ${done} of ${jobs.length} done${failures.length ? `, ${failures.length} failed` : ""}. ${eta}`);
+  };
   const worker = async () => {
-    while (next < jobs.length && !failure) {
+    while (next < jobs.length && !state.stop) {
       const index = next++;
       const [source, number] = jobs[index];
       try {
-        const page = await api(`/sources/${source.id}/extract`, { method: "POST", json: { page: number } });
+        const page = await withRetry(`Page ${number}`, () => api(`/sources/${source.id}/extract`, { method: "POST", json: { page: number } }));
         results[index] = { ...page, filename: source.filename };
-        done++;
-        progress();
       } catch (error) {
-        failure ??= new Error(`Page ${number} of ${source.filename}: ${error.message}`);
+        failures.push({ number, filename: source.filename, error });
       }
+      progress();
     }
   };
   progress();
-  await Promise.all(Array.from({ length: PARALLEL_PAGES }, worker));
-  // Finished pages are saved on the server, so trying again only reads the rest.
-  if (failure) throw failure;
-  state.pages = results;
-  notice("");
+  await Promise.all(Array.from({ length: parallel }, worker));
+  const read = results.filter(Boolean);
+  // Pages read earlier stay; the new ones replace their old copies.
+  const key = (p) => `${p.source_id}:${p.number}`;
+  const merged = new Map(state.pages.map((p) => [key(p), p]));
+  read.forEach((p) => merged.set(key(p), p));
+  state.pages = [...merged.values()].sort((a, b) => a.source_id - b.source_id || a.number - b.number);
+  const lines = [];
+  if (state.stop) lines.push(`Stopped. ${read.length} page${read.length === 1 ? "" : "s"} read; the rest were not started.`);
+  if (failures.length) {
+    lines.push(`${failures.length} page${failures.length === 1 ? "" : "s"} could not be read (${failures.map((f) => f.number).join(", ")}): ${shortReason(failures[0].error)}`);
+    lines.push("Nothing is lost. Press Read selected pages again to retry only those.");
+  }
+  if (jobs.length < state.sources.flatMap((s) => parseRange(s.range, s.page_count)).length) {
+    lines.push("The rest of the chosen pages were not read. Press Read selected pages again after reviewing these.");
+  }
+  if (!state.pages.length) throw new Error(lines.join("\n") || "No pages were read.");
+  notice(lines.join("\n"), failures.length > 0);
   drawTopics();
   show("content");
 }));
@@ -146,6 +225,7 @@ $("extract").addEventListener("click", () => run(async () => {
 function drawTopics() {
   $("topics").replaceChildren(...state.pages.map((page) => {
     const card = el("div", { className: "card" }, el("strong", { textContent: `${page.filename}, page ${page.number}` }));
+    if (page.read_by) card.append(el("p", { className: "hint", textContent: `Read by ${page.read_by}${page.seconds != null ? ` in ${page.seconds} s` : ""}. Check it against the page image.` }));
     card.append(el("details", {}, el("summary", { textContent: "Show page image" }),
       el("img", { src: `api/pages/${page.id}/image`, loading: "lazy", alt: "Page" })));
     if (page.unreadable.length) {
@@ -155,8 +235,8 @@ function drawTopics() {
     again.addEventListener("click", () => run(async () => {
       if (!confirm("Read this page again? Your edits to it will be replaced.")) return;
       notice(`Reading page ${page.number}…`);
-      const fresh = await api(`/sources/${page.source_id}/extract`,
-        { method: "POST", json: { page: page.number, force: true } });
+      const fresh = await withRetry(`Page ${page.number}`, () => api(`/sources/${page.source_id}/extract`,
+        { method: "POST", json: { page: page.number, force: true } }));
       Object.assign(page, fresh);
       notice("");
       drawTopics();
@@ -240,25 +320,60 @@ $("settings").addEventListener("change", updateEstimate);
 $("generate").addEventListener("click", () => run(async () => {
   const body = { ...settings(), title: $("title").value, mode: $("mode").value, topics: selectedTopics() };
   const sheets = Number($("sheets").value);
+  const limits = state.config.limits;
   if (!body.topics.length) throw new Error("Choose topics in step 2 first.");
   if (!body.types.length) throw new Error("Tick at least one question type.");
-  if (!Number.isInteger(sheets) || sheets < 1 || sheets > 5) throw new Error("Choose 1 to 5 sheets.");
-  const name = (n) => (sheets > 1 ? `sheet ${n} of ${sheets}` : "questions");
-  notice(`Writing ${name(1)}…`);
-  const first = await api("/worksheets", { method: "POST", json: body });
-  let shortfall = Math.max(0, first.shortfall);
-  openWorksheet(first);
-  await checkUnchecked();
-  for (let n = 2; n <= sheets; n++) {
+  if (!Number.isInteger(sheets) || sheets < 1 || sheets > limits.sheets) throw new Error(`Choose 1 to ${limits.sheets} sheets.`);
+  const total = body.counts.easy + body.counts.medium + body.counts.hard;
+  if (total < 1 || total > limits.questions) throw new Error(`Ask for between 1 and ${limits.questions} questions per sheet.`);
+  // Check the plan against the book before asking any model.
+  const plan = await api("/plan/worksheet", { method: "POST", json: body });
+  if (!plan.ok) throw new Error(plan.warnings.join(" "));
+  if (plan.warnings.length || total * sheets > limits.big_sheet) {
+    const notes = plan.warnings.length ? plan.warnings : [`${total * sheets} questions in all will take a few minutes.`];
+    if (await choose(notes.join("\n\n"), ["Continue", "Change the settings"]) === 1) return;
+  }
+  const name = (n) => (sheets > 1 ? `sheet ${n} of ${sheets}` : "the questions");
+  const summaries = [];
+  let first = null;
+  for (let n = 1; n <= sheets && !state.stop; n++) {
     notice(`Writing ${name(n)}…`);
-    const next = await api(`/worksheets/${first.id}/variant`, { method: "POST" });
-    shortfall += Math.max(0, next.shortfall);
-    openWorksheet(next);
-    await checkUnchecked();
+    let sheet = await withRetry(`Writing ${name(n)}`, () => n === 1
+      ? api("/worksheets", { method: "POST", json: body })
+      : api(`/worksheets/${first.id}/variant`, { method: "POST" }));
+    first ??= sheet;
+    openWorksheet(sheet);
+    sheet = await fillMissing(sheet, name(n));
+    const check = await checkUnchecked();
+    summaries.push([sheets > 1 ? `Sheet ${n}:` : "", `${state.worksheet.questions.length} questions.`, check,
+      state.worksheet.shortfallNote].filter(Boolean).join(" "));
   }
   if (sheets > 1) openWorksheet(await api(`/worksheets/${first.id}`));
-  if (shortfall) notice(`${shortfall} fewer questions than requested came back.`);
+  notice(summaries.join("\n"), summaries.some((t) => /could not|failed/.test(t)));
 }));
+
+// If fewer questions came back than were asked for, write the rest (twice at most) and say what went wrong.
+async function fillMissing(sheet, name) {
+  let reason = describeRejected(sheet.report.rejected);
+  for (let round = 1; round <= 2 && sheet.shortfall > 0 && !state.stop; round++) {
+    notice(`Only ${sheet.questions.length} of ${sheet.report.asked} questions came back usable. Writing the missing ${sheet.shortfall} (try ${round} of 2)…`);
+    try {
+      sheet = await withRetry(`Writing the missing questions for ${name}`, () => api(`/worksheets/${sheet.id}/fill`, { method: "POST" }));
+      reason = describeRejected(sheet.report.rejected) || reason;
+    } catch (error) {
+      reason = shortReason(error);
+      break;
+    }
+    openWorksheet(sheet);
+  }
+  const want = sumCounts(sheet.requested.counts);
+  sheet.shortfallNote = sheet.questions.length < want
+    ? `${want - sheet.questions.length} of ${want} questions could not be written. ${reason} Press "Write missing questions" to try again, or ask for fewer.` : "";
+  state.worksheet.shortfallNote = sheet.shortfallNote;
+  return sheet;
+}
+
+const sumCounts = (counts) => counts.easy + counts.medium + counts.hard;
 
 /* 4. Review */
 
@@ -275,11 +390,23 @@ async function reload() {
 
 async function checkUnchecked() {
   const pending = state.worksheet.questions.filter((q) => q.check_status === "unchecked").length;
-  if (!pending) return;
+  if (!pending) return "";
   notice(`Checking ${pending} answer${pending === 1 ? "" : "s"}…`);
-  state.worksheet = await api(`/worksheets/${state.worksheet.id}/verify`, { method: "POST" });
+  try {
+    const keep = state.worksheet.shortfallNote;
+    state.worksheet = await withRetry("Checking the answers", () => api(`/worksheets/${state.worksheet.id}/verify`, { method: "POST" }));
+    state.worksheet.shortfallNote = keep;
+  } catch (error) {
+    drawReview();
+    return `The answers could not be checked (${shortReason(error)}). The questions are saved. Press "Check unchecked" to try again.`;
+  }
   drawReview();
-  notice("");
+  const count = (status) => state.worksheet.questions.filter((q) => q.check_status === status).length;
+  const parts = [`${count("verified")} verified`];
+  if (count("manual")) parts.push(`${count("manual")} need your check`);
+  if (count("mismatch")) parts.push(`${count("mismatch")} look wrong (read them first)`);
+  if (count("unchecked")) parts.push(`${count("unchecked")} not checked yet`);
+  return `Checked: ${parts.join(", ")}.`;
 }
 
 function drawReview() {
@@ -293,6 +420,9 @@ function drawReview() {
     node.addEventListener("click", () => run(async () => openWorksheet(await api(`/worksheets/${member.id}`))));
     return node;
   }) : []));
+  const missing = w.requested?.counts ? sumCounts(w.requested.counts) - w.questions.length : 0;
+  $("fill-missing").hidden = missing <= 0;
+  $("fill-missing").textContent = `Write ${missing} missing question${missing === 1 ? "" : "s"}`;
   $("preview-button").disabled = !w.questions.length;
   $("download-student").textContent = `Download ${w.mode}`;
   $("download-student").disabled = $("download-key").disabled = !approved;
@@ -329,9 +459,9 @@ function questionCard(q, index) {
     button("Edit", async () => card.replaceChildren(editForm(q))),
     button("Regenerate", async () => {
       notice("Writing a replacement…");
-      await api(`/questions/${q.id}/regenerate`, { method: "POST" });
+      await withRetry("Writing a replacement", () => api(`/questions/${q.id}/regenerate`, { method: "POST" }));
       await reload();
-      await checkUnchecked();
+      notice(await checkUnchecked());
     }),
     state.worksheet.pages.length > 0 && button(q.has_image ? "Remove figure" : "Add figure", async () => {
       if (!q.has_image) return openCrop(q);
@@ -405,7 +535,15 @@ $("approve-all").addEventListener("click", () => run(async () => {
   for (const q of ready) await api(`/questions/${q.id}`, { method: "PATCH", json: { approved: true } });
   await reload();
 }));
-$("check-rest").addEventListener("click", () => run(checkUnchecked));
+$("check-rest").addEventListener("click", () => run(async () => notice(await checkUnchecked())));
+$("fill-missing").addEventListener("click", () => run(async () => {
+  const w = state.worksheet;
+  notice("Writing the missing questions…");
+  let sheet = await withRetry("Writing the missing questions", () => api(`/worksheets/${w.id}/fill`, { method: "POST" }));
+  openWorksheet(sheet);
+  sheet = await fillMissing(sheet, "this sheet");
+  notice([await checkUnchecked(), sheet.shortfallNote || "All the requested questions are here."].filter(Boolean).join("\n"));
+}));
 
 async function download(id, kind) {
   notice("Making the PDF…");
@@ -526,12 +664,34 @@ $("steps").addEventListener("click", (event) => {
   if (step === "settings") updateEstimate();
 });
 
+async function showStatus() {
+  const st = await api("/status");
+  const list = (title, items) => [el("h3", { textContent: title }),
+    items.length ? el("ol", {}, ...items.map((t) => el("li", { textContent: t }))) : el("p", { className: "problem", textContent: "None set up." })];
+  const lim = state.config.limits;
+  $("status-body").replaceChildren(
+    el("h2", { textContent: "Status" }),
+    ...st.problems.map((t) => el("p", { className: "problem", textContent: t })),
+    ...list("Reading pages (tried in this order)", st.readers),
+    ...list("Writing questions", st.writers),
+    ...list("Checking answers", st.checkers),
+    el("h3", { textContent: "Speed" }),
+    el("p", { textContent: `About ${st.seconds_per_page.local} s a page on this computer, ${st.seconds_per_page.cloud} s a page in the cloud (from recent readings).` }),
+    el("h3", { textContent: "Limits" }),
+    el("p", { textContent: `${lim.pages_per_read} pages per read, ${lim.questions} questions per sheet, ${lim.sheets} sheets per run, files up to ${lim.upload_mb} MB and ${lim.pages_per_file} pages. See docs/LIMITS.md.` }));
+  $("status-dialog").showModal();
+}
+
+$("status-button").addEventListener("click", () => run(showStatus));
+$("status-close").addEventListener("click", () => $("status-dialog").close());
+
 run(async () => {
   state.config = await api("/config");
   $("grade").replaceChildren(...Array.from({ length: 12 }, (_, i) => el("option", { value: i + 1, textContent: i + 1 })));
   $("grade").value = 9;
   drawTypes();
   show("upload");
-  if (state.config.key_missing) notice("No API key yet. Add NVIDIA_API_KEY or GEMINI_API_KEY to .env and restart.", true);
-  if (state.config.provider === "fake") notice("Demo mode: the content is made up and no model is called.");
+  if (state.config.provider === "fake") return notice("Demo mode: the content is made up and no model is called.");
+  const st = await api("/status");
+  if (st.problems.length) notice(`${st.problems.join("\n")}\nPress Status for the details. Fix .env or Ollama and restart before reading pages.`, true);
 });

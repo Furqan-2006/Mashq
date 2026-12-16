@@ -58,6 +58,10 @@ Not in version 1: other subjects, board-style model papers, student accounts, on
 | PDF output | HTML, KaTeX, headless Chromium |
 | Storage | SQLite and local files |
 
+## Limits
+
+See [docs/LIMITS.md](docs/LIMITS.md) for usage limits, expected times, what Mashq does when a model is busy, and what each message means.
+
 ## Roadmap
 
 - [x] Extraction

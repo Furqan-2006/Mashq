@@ -5,7 +5,7 @@ import time
 
 import httpx
 
-from .base import ProviderError, build_prompt, parse_json, repair_latex
+from .base import ProviderError, build_prompt, note_used, parse_json, repair_latex
 
 URL = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
 log = logging.getLogger("uvicorn.error")  # shows in the run.sh terminal
@@ -89,4 +89,5 @@ class GeminiProvider:
                 raise ValueError("not an object")
         except (KeyError, IndexError, TypeError, ValueError) as exc:
             raise _TryNext("returned an unusable reply") from exc
+        note_used(f"{model} (Gemini)")
         return repair_latex(result)

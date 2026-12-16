@@ -762,3 +762,97 @@ def test_a_context_too_small_for_the_page_is_reported_as_too_large():
     body = {"error": {"message": "request (4327 tokens) exceeds the available context size (4096 tokens)"}}
     with pytest.raises(TooLarge):
         backup(lambda r: httpx.Response(400, json=body)).generate_json("vary", "i", {}, {})
+
+
+FACTORISING = [
+    ("Factorize:\n$y^2+8y-112$", "$(y+14)(y-8)$", False),  # expands to y^2+6y-112
+    ("Factorize:\n$y^2+6y-112$", "$(y+14)(y-8)$", True),
+    ("Factorize:\n$x^2y^2 - 0.2xy + 0.01$", "$(xy-0.1)^2$", True),
+    ("Resolve into factors:\n$y^4-10y^2-24$ $\\qquad$", "$(y^2-12)(y^2+2)$", True),
+    ("Find the factors of:\n$(x+1)(x+2)(x+3)(x+4)-36$", "$(x^2+5x+6)(x^2+5x-2)$", False),
+    ("Factorize:\n$(x-3)(x-4)-x^2$", "$(x-3)(x-4)-x^2$", False),  # not factorised at all
+    ("Factorize:\n$x^2-1$", "$(x^2-1)+0$", False),
+    ("Factorize:\n$b^4+b^2+2$", "Cannot be factored over the integers", None),
+    ("Simplify:\n$x+x$", "$2x$", None),  # not a factorising question
+]
+
+
+@pytest.mark.parametrize("text, answer, expected", FACTORISING)
+def test_factors_must_multiply_back_to_the_question(text, answer, expected):
+    from app.pipeline import algebra
+    assert algebra.restates(text, answer) is expected
+
+
+def test_a_wrong_factorisation_is_a_mismatch_even_if_the_second_solver_agrees():
+    from app.models.schemas import Solution
+    question = {"type": "short", "text": "Factorize:\n$y^2+8y-112$", "answer": "$(y+14)(y-8)$",
+                "answer_values": ["(y+14)*(y-8)"], "needs_figure": 0, "options": [], "pairs": [], "correct_option": None}
+    agreeing = Solution(answer="(y+14)(y-8)", answer_values=["(y+14)*(y-8)"], solvable=True)
+    assert verify._judge(question, agreeing)[0] == "mismatch"
+    question.update(text="Factorize:\n$y^2+6y-112$")
+    assert verify._judge(question, Solution(solvable=False))[0] == "verified"
+
+
+def test_the_writer_is_asked_again_when_its_factors_do_not_multiply_back():
+    exercises = [{"ref": "1(i)", "instruction": "Factorize:", "item": "$y^2+6y-112$", "topic": "E", "page": 1,
+                  "difficulty": "easy"}]
+    replies = iter([
+        {"items": [{"id": 0, "type": "short", "item": "$y^2+8y-112$", "answer": "$(y+14)(y-8)$",
+                    "solution_steps": ["x"]}]},
+        {"items": [{"id": 0, "type": "short", "item": "$y^2+6y-112$", "answer": "$(y+14)(y-8)$",
+                    "solution_steps": ["x"]}]}])
+
+    class Writer(FakeProvider):
+        def generate_json(self, task, instructions, data, schema, image=None):
+            return next(replies)
+
+    made = generate.generate_questions(Writer(), 9, exercises, {"easy": 1}, ["short"])
+    assert len(made) == 1 and "y^2+6y-112" in made[0]["text"]
+
+
+def test_a_model_that_cannot_run_without_reasoning_is_asked_to_reason_briefly():
+    sent = []
+
+    def handler(request):
+        body = json.loads(request.content)
+        sent.append(body.get("reasoning"))
+        if body.get("reasoning") == {"enabled": False}:
+            return httpx.Response(400, json={"error": {"message": "Reasoning is mandatory for this endpoint"}})
+        return httpx.Response(200, json={"choices": [{"message": {"content": '{"ok": 1}'}}]})
+
+    provider = OpenAICompatibleProvider("https://openrouter.ai/api/v1", "k", "m", "m",
+                                        client=httpx.Client(transport=httpx.MockTransport(handler)))
+    assert provider.generate_json("vary", "i", {}, {}) == {"ok": 1}
+    assert sent == [{"enabled": False}, {"effort": "low"}]
+
+
+def test_the_report_says_why_questions_were_rejected():
+    exercises = [{"ref": f"1({n})", "instruction": "Factorize:", "item": f"$y^2+6y-{n}$", "topic": "E", "page": 1,
+                  "difficulty": "easy"} for n in (112, 91, 40)]
+
+    def entry(task, item, answer, **extra):
+        return {"id": task, "type": "short", "item": item, "answer": answer, "solution_steps": ["x"], **extra}
+
+    class Writer(FakeProvider):
+        def generate_json(self, task, instructions, data, schema, image=None):
+            wrote = {0: entry(0, "$y^2+6y-112$", "$(y+14)(y-8)$"),    # right
+                     1: entry(1, "$y^2+9y-91$", "$(y+13)(y-7)$"),     # factors do not multiply back
+                     2: entry(2, "Find the roots of $y^2+6y-40$", "$y=4$")}  # changed the wording
+            return {"items": [wrote[t["id"]] for t in data["tasks"]]}
+
+    report = {}
+    made = generate.generate_questions(Writer(), 9, exercises, {"easy": 3}, ["short"], report=report)
+    assert len(made) == 1 and report["asked"] == 3
+    assert any("multiply back" in reason for reason in report["rejected"])
+    assert any("more than the values" in reason for reason in report["rejected"])
+
+
+def test_what_the_service_said_decides_whether_to_retry():
+    from app.feedback import classify
+    assert classify("api.groq.com asks to wait 26 seconds") == {"kind": "busy", "retry": True, "wait": 45}
+    assert classify("api.groq.com asks to wait 100 seconds")["wait"] == 100
+    assert classify("openrouter.ai could not be reached (ReadTimeout)")["kind"] == "slow"
+    assert classify("localhost could not be reached (ConnectError)")["kind"] == "unreachable"
+    assert classify("openrouter.ai wants payment for m")["retry"] is False
+    assert classify("api.groq.com returned error 401 for m")["kind"] == "key"
+    assert classify("something nobody has seen") == {"kind": "other", "retry": False, "wait": 0}

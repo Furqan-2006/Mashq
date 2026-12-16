@@ -7,7 +7,7 @@ from urllib.parse import urlsplit
 
 import httpx
 
-from .base import NotSupported, ProviderError, TooLarge, build_prompt, parse_json, repair_latex
+from .base import NotSupported, ProviderError, TooLarge, build_prompt, note_used, parse_json, repair_latex
 
 log = logging.getLogger("uvicorn.error")
 MAX_WAIT_SECONDS = 65  # free plans count per minute
@@ -59,9 +59,15 @@ class OpenAICompatibleProvider:
             body["reasoning"] = {"effort": "low"} if task == "solve" else {"enabled": False}
         response = self._post(body)
         if response.status_code == 400 and not _too_large(response):  # an option not accepted
-            del body["response_format"]
-            body.pop("chat_template_kwargs", None)
+            if body.get("reasoning") == {"enabled": False} and "reasoning" in response.text.lower():
+                body["reasoning"] = {"effort": "low"}  # some models cannot run without reasoning
+            else:
+                body.pop("response_format", None)
+                body.pop("chat_template_kwargs", None)
             response = self._post(body)
+            if response.status_code == 400 and not _too_large(response) and "response_format" in body:
+                del body["response_format"]
+                response = self._post(body)
         if _too_large(response):
             raise TooLarge(f"{self.name}: the request is too large for {model}")
         if response.status_code == 402:
@@ -80,6 +86,7 @@ class OpenAICompatibleProvider:
             result = parse_json(text[text.index("{"): text.rindex("}") + 1])
         except (KeyError, IndexError, TypeError, ValueError, AttributeError) as exc:
             raise ProviderError(f"{self.name} returned an unusable reply from {model}") from exc
+        note_used(_label(self.name, model))
         return repair_latex(result)
 
     def _send(self, body: dict) -> httpx.Response:
@@ -112,6 +119,10 @@ class OpenAICompatibleProvider:
             log.warning("%s asks to wait %.0f seconds", self.name, wait)
             time.sleep(wait)
         return response
+
+
+def _label(host: str, model: str) -> str:
+    return f"{model} on this computer" if host in ("localhost", "127.0.0.1") else f"{model} ({host})"
 
 
 def _too_large(response: httpx.Response) -> bool:

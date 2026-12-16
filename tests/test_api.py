@@ -137,3 +137,89 @@ def test_preview_shows_the_pages(client, png):
     client.patch(f"/api/questions/{worksheet['questions'][0]['id']}", json={"approved": True})
     approved = client.get(f"{url}?kind=key").json()
     assert not approved["draft"] and approved["shown"] == 1
+
+
+def test_status_and_config_describe_the_setup(client):
+    status = client.get("/api/status").json()
+    assert status["provider"] == "fake" and status["problems"] == []
+    config = client.get("/api/config").json()
+    assert config["parallel_pages"] == 3 and config["limits"]["pages_per_read"] == 30
+    assert not config["key_missing"]
+
+
+def test_the_warning_about_missing_models_covers_every_kind_of_setup(settings):
+    from app import status
+    from app.config import Settings
+    none = Settings(data_dir=settings.data_dir, provider="gemini", api_key="", models={}, host="x", port=0, token="")
+    assert len(status.setup(none)["problems"]) == 2  # nothing can read or write
+    pool = {"api_key": "k", "pools": {"read": ("a",), "write": ("b",), "check": ("c",)}}
+    from dataclasses import replace
+    assert status.setup(replace(none, openrouter=pool))["problems"] == []  # a pool alone is enough
+    assert status.setup(replace(none, openrouter=pool))["readers"] == ["a (OpenRouter)"]
+
+
+def test_the_local_model_is_read_first_in_hybrid_mode_and_one_page_at_a_time(settings):
+    from dataclasses import replace
+    from app import status
+    local = {"base_url": "http://localhost:9/v1", "api_key": "x", "read_model": "m", "model": "m"}
+    hybrid = replace(settings, provider="hybrid", local=local, api_key="g", models={"read": ("g1",), "write": ("g1",), "check": ("g1",)})
+    assert status.parallel_pages(hybrid) == 1
+    setup = status.setup(hybrid)
+    assert setup["readers"][0] == "m on this computer"
+    assert setup["local"]["reachable"] is False and "ollama serve" in setup["problems"][0]
+
+
+def test_a_big_reading_job_is_flagged_with_a_smaller_suggestion(settings, client):
+    from dataclasses import replace
+    from app import status
+    assert client.post("/api/plan/read", json={"pages": 30}).json()["ok"]  # the cloud is quick
+    local = {"base_url": "http://localhost:9/v1", "api_key": "x", "read_model": "m", "model": "m"}
+    slow = replace(settings, provider="hybrid", local=local)
+    from app.models.db import Database
+    db = Database(settings.data_dir / "plan.db")
+    small, big = status.plan_reading(db, slow, 3), status.plan_reading(db, slow, 30)
+    assert small["ok"] and small["where"] == "local"
+    assert not big["ok"] and 1 <= big["fit"] < 30 and "quicker" in big["message"] and big["minutes"] > 10
+
+
+def test_a_sheet_is_checked_against_the_exercises_before_any_model_is_asked(client, png):
+    source = upload(client, png).json()["sources"][0]
+    page = client.post(f"/api/sources/{source['id']}/extract", json={"page": 1}).json()
+    body = {"grade": 9, "counts": {"easy": 30, "medium": 0, "hard": 0}, "types": ["short"],
+            "topics": [{"page_id": page["id"], "index": 0}]}
+    plan = client.post("/api/plan/worksheet", json=body).json()
+    assert any("big sheet" in w for w in plan["warnings"])
+
+
+def test_a_failed_model_call_says_what_to_do_and_whether_to_retry(settings, png):
+    from app.providers import ProviderError
+
+    class Busy:
+        def generate_json(self, *args, **kwargs):
+            raise ProviderError("No provider could answer. api.groq.com asks to wait 26 seconds | openrouter.ai could not be reached (ReadTimeout)")
+
+    client = TestClient(create_app(settings, provider=Busy()), base_url="http://localhost", headers={"X-Mashq": "1"})
+    source = upload(client, png).json()["sources"][0]
+    response = client.post(f"/api/sources/{source['id']}/extract", json={"page": 1})
+    body = response.json()
+    assert response.status_code == 502 and body["retry"] and body["kind"] == "busy" and body["wait"] == 45
+    assert body["detail"].startswith("Reading the page failed.") and "Wait a minute" in body["detail"]
+
+
+def test_missing_questions_are_written_later_without_losing_the_rest(client, png):
+    sheet = make_worksheet(client, png, counts={"easy": 4, "medium": 0, "hard": 0}, types=["short"])
+    gone = sheet["questions"][0]["id"]
+    client.delete(f"/api/questions/{gone}")
+    filled = client.post(f"/api/worksheets/{sheet['id']}/fill").json()
+    assert len(filled["questions"]) == 4 and filled["report"]["asked"] == 1
+    again = client.post(f"/api/worksheets/{sheet['id']}/fill").json()
+    assert len(again["questions"]) == 4 and again["report"]["asked"] == 0
+
+
+def test_filling_goes_by_the_total_not_by_difficulty(client, png):
+    sheet = make_worksheet(client, png, counts={"easy": 2, "medium": 2, "hard": 2}, types=["short"])
+    assert len(sheet["questions"]) == 6
+    for q in sheet["questions"][:2]:
+        client.delete(f"/api/questions/{q['id']}")
+    filled = client.post(f"/api/worksheets/{sheet['id']}/fill").json()
+    assert len(filled["questions"]) == 6 and filled["report"]["asked"] == 2

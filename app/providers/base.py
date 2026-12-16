@@ -1,6 +1,19 @@
 import json
 import re
+import threading
 from typing import Protocol
+
+
+_trace = threading.local()
+
+
+def note_used(who: str) -> None:
+    """Remember which model answered the last request made by this thread."""
+    _trace.who = who
+
+
+def last_used() -> str:
+    return getattr(_trace, "who", "")
 
 
 class ProviderError(RuntimeError):

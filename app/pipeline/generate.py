@@ -6,12 +6,14 @@
 """
 import logging
 import re
+from concurrent.futures import ThreadPoolExecutor
 
 from pydantic import ValidationError
 
 from ..models.schemas import ExerciseItem, Variant
 from ..profiles import DIFFICULTY, profile_for
 from ..providers import Provider, ProviderError, ask_in_parts
+from . import algebra
 from .exercises import parse_exercises
 from .latex import delimit_question
 
@@ -190,21 +192,30 @@ def allowed_types(source: dict, types: list[str]) -> list[str]:
     return allowed
 
 
-def _record(variant: Variant, source: dict, types: list[str]) -> dict | None:
-    kind = variant.type
-    if kind not in types or not only_values_changed(source["item"], variant.item):
-        return None
-    options = variant.options
-    if kind == "mcq":
+def _reject_reason(variant: Variant, source: dict, types: list[str]) -> str | None:
+    """Why a written question cannot be used, in words for the teacher. None if it can."""
+    if variant.type not in types:
+        return "used a question type that was not ticked"
+    if not only_values_changed(source["item"], variant.item):
+        return "changed more than the values of the book's question"
+    if variant.type == "mcq":
+        options = variant.options
         if is_true_false(source):
             if [plain(o) for o in options] != ["true", "false"]:
-                return None
+                return "had wrong options for a true/false question"
         elif len(options) != 4 or len({plain(o) for o in options}) != 4:
-            return None
+            return "did not have four different options"
         if variant.correct_option is None or not 0 <= variant.correct_option < len(options):
-            return None
+            return "did not say which option is right"
     elif not (variant.answer or variant.solution_steps):
+        return "came without an answer"
+    return None
+
+
+def _record(variant: Variant, source: dict, types: list[str]) -> dict | None:
+    if _reject_reason(variant, source, types):
         return None
+    kind, options = variant.type, variant.options
     instruction, item = source["instruction"].strip(), variant.item.strip()
     text = f"{instruction}\n{item}" if instruction else item
     return delimit_question({
@@ -219,10 +230,25 @@ def _record(variant: Variant, source: dict, types: list[str]) -> dict | None:
     })
 
 
+def count_exercises(content: list[dict], types: list[str]) -> dict:
+    """How many exercise items the chosen topics offer for these types. Reads the page text only.
+
+    'unclear' counts topics that mention an exercise but are not laid out in a way the code can
+    read; a model would be asked about those when the questions are written.
+    """
+    usable, unclear = 0, 0
+    for c in content:
+        markdown = without_examples(c["markdown"])
+        parsed = parse_exercises(c["title"], markdown, c["page"])
+        usable += sum(bool(allowed_types(e, types)) for e in parsed)
+        unclear += not parsed and "exercise" in f"{c['title']} {markdown}".lower()
+    return {"usable": usable, "unclear": unclear}
+
+
 def generate_questions(provider: Provider, grade: int, exercises: list[dict], counts: dict,
                        types: list[str], avoid: list[str] | None = None,
-                       earlier: list[dict] | None = None) -> list[dict]:
-    """May return fewer than requested.
+                       earlier: list[dict] | None = None, report: dict | None = None) -> list[dict]:
+    """May return fewer than requested. report, if given, is filled with 'asked' and 'rejected' (reason -> count).
 
     avoid: question texts already on this sheet. earlier: questions on other sheets of the set.
     """
@@ -242,6 +268,11 @@ def generate_questions(provider: Provider, grade: int, exercises: list[dict], co
     pending = dict(enumerate(choose(exercises, counts, used)))  # task id -> exercise index
     instructions = f"{VARY_INSTRUCTIONS}\n\nGrade {grade}. Language: {profile_for(grade)['language']}"
     accepted: list[dict] = []
+    rejected: dict[str, int] = {}
+    asked = len(pending)
+
+    def reject(reason: str) -> None:
+        rejected[reason] = rejected.get(reason, 0) + 1
 
     for _attempt in range(3):
         if not pending:
@@ -257,17 +288,35 @@ def generate_questions(provider: Provider, grade: int, exercises: list[dict], co
         reply = ask_in_parts(provider, "vary", instructions, tasks,
                              lambda part: {"tasks": part, "types": types, "avoid": taken[-40:]},
                              _schema(Variant))
-        for variant in _items(reply, Variant):
+        candidates = []
+        variants = _items(reply, Variant)
+        for _ in range(max(0, len(reply) - len(variants))):
+            reject("were not in the format the app expects")
+        for variant in variants:
             if variant.id not in pending:
                 continue
             source = exercises[pending[variant.id]]
-            record = _record(variant, source, allowed_types(source, types))
-            if record is None or plain(record["text"]) in seen:
+            reason = _reject_reason(variant, source, allowed_types(source, types))
+            if reason:
+                reject(reason)
+                continue
+            candidates.append((variant.id, _record(variant, source, allowed_types(source, types))))
+        # A factorisation that does not multiply back is the writer's mistake: reject it, so it is asked again.
+        with ThreadPoolExecutor(4) as pool:  # each check runs SymPy in its own process
+            sound = list(pool.map(lambda c: algebra.restates(c[1]["text"], c[1]["answer"]) is not False, candidates))
+        for (task, record), ok in zip(candidates, sound):
+            if not ok:
+                reject("were factorisations that did not multiply back to the question")
+                continue
+            if task not in pending or plain(record["text"]) in seen:
+                reject("repeated a question already on the sheet")
                 continue
             seen.add(plain(record["text"]))
             accepted.append(record)
-            del pending[variant.id]
+            del pending[task]
 
+    if report is not None:
+        report.update(asked=asked, rejected=rejected)
     if pending:
         log.warning("Only %d of %d questions came back usable; the rest were not valid variants of their exercises",
                     len(accepted), len(accepted) + len(pending))

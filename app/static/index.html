@@ -11,7 +11,7 @@
 <body>
 <header>
   <h1>Mashq</h1>
-  <button id="history-button" class="quiet">History</button>
+  <span class="row"><button id="status-button" class="quiet">Status</button><button id="history-button" class="quiet">History</button></span>
 </header>
 <nav id="steps">
   <button data-step="upload">1 Upload</button>
@@ -19,7 +19,7 @@
   <button data-step="settings">3 Settings</button>
   <button data-step="review">4 Review</button>
 </nav>
-<div id="notice" role="status" hidden></div>
+<div id="bar"><div id="notice" role="status" hidden></div><button id="stop" class="quiet" hidden>Stop</button></div>
 <main id="app">
   <section id="upload">
     <h2>Add textbook pages</h2>
@@ -64,6 +64,7 @@
     <div class="row">
       <button id="approve-all" class="quiet">Approve all verified</button>
       <button id="check-rest" class="quiet">Check unchecked</button>
+      <button id="fill-missing" class="quiet" hidden>Write missing questions</button>
     </div>
     <div id="questions"></div>
     <div class="row">
@@ -87,6 +88,16 @@
   </div>
   <p id="preview-note" class="hint"></p>
   <div id="preview-pages"></div>
+</dialog>
+
+<dialog id="ask">
+  <p id="ask-text" class="pre"></p>
+  <div id="ask-buttons" class="row"></div>
+</dialog>
+
+<dialog id="status-dialog">
+  <div id="status-body"></div>
+  <div class="row"><button id="status-close" class="quiet">Close</button></div>
 </dialog>
 
 <dialog id="crop">

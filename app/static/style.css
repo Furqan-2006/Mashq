@@ -28,7 +28,8 @@ img { max-width: 100%; }
 .thumbs { display: flex; gap: 8px; overflow-x: auto; }
 .thumbs figure { margin: 0; text-align: center; font-size: .8rem; }
 .thumbs img { height: 130px; border: 1px solid #bbc2bb; }
-#notice { position: sticky; top: 0; z-index: 2; margin: 10px 0; padding: 10px; border-radius: 6px; background: #fcecc4; }
+#bar { position: sticky; top: 0; z-index: 2; display: flex; gap: 8px; align-items: flex-start; margin: 10px 0; }
+#notice { flex: 1; padding: 10px; border-radius: 6px; background: #fcecc4; white-space: pre-line; }
 #notice.error { background: #fadbd8; }
 .katex-display { overflow-x: auto; overflow-y: hidden; }
 dialog { width: min(680px, 96vw); border: 0; border-radius: 10px; }
@@ -36,3 +37,7 @@ dialog { width: min(680px, 96vw); border: 0; border-radius: 10px; }
 #crop-area { position: relative; touch-action: none; user-select: none; margin-top: 8px; }
 #crop-image { display: block; width: 100%; }
 #crop-box { position: absolute; border: 2px solid #c0392b; background: rgba(192, 57, 43, .15); pointer-events: none; }
+
+#status-body h3 { margin: 12px 0 4px; }
+#status-body ol { margin: 0; padding-left: 20px; }
+.problem { color: #922b21; }

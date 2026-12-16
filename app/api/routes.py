@@ -7,9 +7,14 @@ from pathlib import Path
 
 from fastapi import APIRouter, HTTPException, Request, Response, UploadFile
 from fastapi.responses import FileResponse
+from pydantic import BaseModel, Field
+
+import time
 
 from ..models import schemas
 from ..pipeline import estimate, extract, generate, ingest, latex, render, verify
+from .. import status
+from ..providers import last_used
 from ..profiles import all_bands
 
 router = APIRouter(prefix="/api")
@@ -30,6 +35,7 @@ def _page_out(page: dict) -> dict:
     data = page["extracted"] or {}
     return {"id": page["id"], "source_id": page["source_id"], "number": page["number"],
             "status": page["status"], "error": page["error"],
+            "read_by": data.get("read_by", ""), "seconds": data.get("seconds"),
             "topics": data.get("topics", []), "unreadable": data.get("unreadable", [])}
 
 
@@ -41,10 +47,57 @@ def _question_out(q: dict) -> dict:
 
 @router.get("/config")
 def config(request: Request):
-    settings = _state(request).settings
+    state = _state(request)
+    settings = state.settings
+    setup = status.setup(settings)
     return {"bands": all_bands(), "provider": settings.provider, "models": settings.models,
-            "key_missing": settings.provider != "fake" and not (
-                settings.api_key or settings.nvidia or settings.backups)}
+            "key_missing": bool(setup["problems"]) and settings.provider != "fake",
+            "parallel_pages": status.parallel_pages(settings),
+            "limits": {"pages_per_read": status.MAX_PAGES_PER_READ, "questions": status.MAX_QUESTIONS,
+                       "big_sheet": status.BIG_SHEET, "sheets": status.MAX_SHEETS,
+                       "upload_mb": settings.max_upload_bytes // 1024 // 1024, "pages_per_file": settings.max_pages}}
+
+
+@router.get("/status")
+def get_status(request: Request):
+    state = _state(request)
+    out = status.setup(state.settings)
+    out["seconds_per_page"] = status.reading_speed(state.db, state.settings)
+    return out
+
+
+class _Pages(BaseModel):
+    pages: int = Field(ge=1, le=600)
+
+
+@router.post("/plan/read")
+def plan_read(request: Request, body: _Pages):
+    """Will reading this many pages be comfortable? The client asks the teacher when it is not."""
+    state = _state(request)
+    return status.plan_reading(state.db, state.settings, body.pages)
+
+
+@router.post("/plan/worksheet")
+def plan_worksheet(request: Request, body: schemas.WorksheetRequest):
+    """Can this sheet be written from the chosen topics? Reads the page text only; no model is called."""
+    state = _state(request)
+    content = _content_for(state, body)
+    types = [t for t in dict.fromkeys(body.types)]
+    found = generate.count_exercises(content, types)
+    asked = body.counts.total()
+    warnings, ok = [], True
+    if not found["usable"] and not found["unclear"]:
+        ok = False
+        warnings.append("The chosen topics have no exercise questions for the types you ticked. "
+                        "Choose topics from an exercise section, or tick more question types.")
+    elif found["usable"] and asked > found["usable"] and not found["unclear"]:
+        warnings.append(f"You asked for {asked} questions but these topics have {found['usable']} exercise items. "
+                        "Some items will come up more than once, with different numbers. "
+                        "Choose more pages for more variety.")
+    if asked > status.BIG_SHEET:
+        warnings.append(f"{asked} questions is a big sheet. It takes longer and is more likely to hit model limits. "
+                        f"Two sheets of {asked // 2} are more reliable (use 'Different sheets').")
+    return {"ok": ok, "warnings": warnings, **found}
 
 
 @router.post("/estimate")
@@ -158,8 +211,12 @@ def extract_one(request: Request, source_id: int, body: schemas.ExtractRequest):
         cached = state.db.one("SELECT extracted FROM pages WHERE image_hash = ? AND status = 'done'",
                               page["image_hash"])
     try:
-        result = cached["extracted"] if cached else extract.extract_page(
-            state.provider, Path(page["image_path"]).read_bytes()).model_dump()
+        if cached:
+            result = cached["extracted"]
+        else:
+            started = time.monotonic()
+            result = extract.extract_page(state.provider, Path(page["image_path"]).read_bytes()).model_dump()
+            result.update(read_by=last_used(), seconds=round(time.monotonic() - started))
     except Exception as exc:
         state.db.update("pages", page["id"], status="error", error=str(exc)[:500])
         raise
@@ -229,6 +286,23 @@ def history(request: Request):
         "GROUP BY w.id ORDER BY w.id DESC")}
 
 
+def _content_for(state, body) -> list[dict]:
+    content = []
+    for ref in body.topics:
+        page = _need(state.db.one("SELECT * FROM pages WHERE id = ?", ref.page_id), "Page")
+        topics = (page["extracted"] or {}).get("topics", [])
+        if ref.index >= len(topics):
+            raise HTTPException(404, "Topic not found")
+        content.append({**topics[ref.index], "page": page["number"], "page_id": page["id"]})
+    return content
+
+
+def _with_report(out: dict, asked: int, made: int, report: dict) -> dict:
+    out["shortfall"] = asked - made
+    out["report"] = {"asked": asked, "made": made, "rejected": report.get("rejected", {})}
+    return out
+
+
 @router.post("/worksheets")
 def create_worksheet(request: Request, body: schemas.WorksheetRequest):
     state = _state(request)
@@ -238,17 +312,11 @@ def create_worksheet(request: Request, body: schemas.WorksheetRequest):
         raise HTTPException(400, "None of the chosen question types are allowed for this grade.")
     if not 1 <= body.counts.total() <= 40:
         raise HTTPException(400, "Ask for between 1 and 40 questions.")
-    content = []
-    for ref in body.topics:
-        page = _need(state.db.one("SELECT * FROM pages WHERE id = ?", ref.page_id), "Page")
-        topics = (page["extracted"] or {}).get("topics", [])
-        if ref.index >= len(topics):
-            raise HTTPException(404, "Topic not found")
-        content.append({**topics[ref.index], "page": page["number"], "page_id": page["id"]})
-
+    content = _content_for(state, body)
     counts = body.counts.model_dump()
     exercises = generate.list_exercises(state.provider, content)
-    records = generate.generate_questions(state.provider, body.grade, exercises, counts, types)
+    report: dict = {}
+    records = generate.generate_questions(state.provider, body.grade, exercises, counts, types, report=report)
     title = body.title.strip() or content[0]["title"][:120]
     worksheet_id = state.db.insert(
         "worksheets", title=title, mode=body.mode, grade=body.grade,
@@ -256,9 +324,7 @@ def create_worksheet(request: Request, body: schemas.WorksheetRequest):
     for record in records:
         state.db.insert("questions", worksheet_id=worksheet_id, **record)
     _refresh_estimate(state.db, worksheet_id)
-    out = _worksheet_out(state.db, worksheet_id)
-    out["shortfall"] = body.counts.total() - len(records)
-    return out
+    return _with_report(_worksheet_out(state.db, worksheet_id), body.counts.total(), len(records), report)
 
 
 @router.post("/worksheets/{worksheet_id}/variant")
@@ -276,8 +342,9 @@ def create_variant(request: Request, worksheet_id: int):
     set_id = settings.get("set") or source["id"]
     base = settings.get("base_title") or source["title"]
     earlier = [q for w in members for q in _questions(state.db, w["id"])]
+    report: dict = {}
     records = generate.generate_questions(state.provider, source["grade"], exercises, settings["counts"],
-                                          settings["types"], earlier=earlier)
+                                          settings["types"], earlier=earlier, report=report)
     settings.update(exercises=exercises, set=set_id, base_title=base)
     if not source["requested"].get("set"):  # the first sheet becomes Set A
         state.db.update("worksheets", source["id"], title=f"{base} (Set A)",
@@ -288,9 +355,38 @@ def create_variant(request: Request, worksheet_id: int):
     for record in records:
         state.db.insert("questions", worksheet_id=new_id, **record)
     _refresh_estimate(state.db, new_id)
-    out = _worksheet_out(state.db, new_id)
-    out["shortfall"] = sum(settings["counts"].values()) - len(records)
-    return out
+    return _with_report(_worksheet_out(state.db, new_id), sum(settings["counts"].values()), len(records), report)
+
+
+@router.post("/worksheets/{worksheet_id}/fill")
+def fill_missing(request: Request, worksheet_id: int):
+    """Write the questions that did not come back the first time, keeping the ones already there."""
+    state = _state(request)
+    sheet = _worksheet(state.db, worksheet_id)
+    existing = _questions(state.db, worksheet_id)
+    wanted = sheet["requested"]["counts"]
+    # A question's level is its exercise's, which may differ from the level asked for, so go by the total.
+    need = sum(wanted.values()) - len(existing)
+    missing = {level: max(0, wanted.get(level, 0) - sum(q["difficulty"] == level for q in existing))
+               for level in ("easy", "medium", "hard")}
+    for level in ("hard", "medium", "easy"):  # too many gaps: drop the hardest first
+        while sum(missing.values()) > max(need, 0) and missing[level]:
+            missing[level] -= 1
+    for level in ("medium", "easy", "hard") * 40:  # too few: top up from the levels asked for most
+        if sum(missing.values()) >= need:
+            break
+        missing[level] += 1
+    if not any(missing.values()):
+        return _with_report(_worksheet_out(state.db, worksheet_id), 0, 0, {})
+    exercises = sheet["requested"].get("exercises") or generate.list_exercises(state.provider, sheet["content"])
+    report: dict = {}
+    records = generate.generate_questions(state.provider, sheet["grade"], exercises, missing,
+                                          sheet["requested"]["types"], avoid=[q["text"] for q in existing],
+                                          report=report)
+    for record in records:
+        state.db.insert("questions", worksheet_id=worksheet_id, **record)
+    _refresh_estimate(state.db, worksheet_id)
+    return _with_report(_worksheet_out(state.db, worksheet_id), sum(missing.values()), len(records), report)
 
 
 @router.get("/worksheets/{worksheet_id}")

@@ -7,7 +7,7 @@ from pydantic import ValidationError
 
 from ..models.schemas import NumberedSolution, Solution
 from ..providers import Provider, ProviderError, ask_in_parts
-from . import safe_math
+from . import algebra, safe_math
 from .latex import to_expression
 
 INSTRUCTIONS = """Solve each maths question on your own and carefully. Treat every question separately and
@@ -80,6 +80,11 @@ def _as_sent(question: dict, number: int) -> dict:
 
 
 def _judge(question: dict, solution: Solution) -> tuple[str, str]:
+    factored = algebra.restates(question["text"], question["answer"])  # no model needed
+    if factored is False:
+        return "mismatch", "The factors do not multiply back to the expression in the question."
+    if factored:
+        return "verified", "The factors multiply back to the expression (checked with SymPy)."
     if question["type"] == "mcq" and safe_math.all_different(
             [to_expression(o) for o in question["options"]]) is False:
         return "mismatch", "Two of the options are equal, so there may be two right answers."

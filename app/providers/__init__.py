@@ -1,4 +1,4 @@
-from .base import Provider, ProviderError, TooLarge, ask_in_parts
+from .base import Provider, ProviderError, TooLarge, ask_in_parts, last_used
 from .chain import ChainProvider, SplitProvider
 from .fake import FakeProvider
 from .gemini import GeminiProvider

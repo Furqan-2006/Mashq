@@ -7,6 +7,7 @@ from fastapi.staticfiles import StaticFiles
 
 from .api.routes import router
 from .config import APP, Settings, load_settings
+from .feedback import classify, friendly
 from .models.db import Database
 from .providers import ProviderError, make_provider
 
@@ -50,7 +51,12 @@ def create_app(settings: Settings | None = None, provider=None) -> FastAPI:
 
     @app.exception_handler(ProviderError)
     async def provider_failed(request: Request, exc: ProviderError):
-        return JSONResponse({"detail": str(exc)}, 502)
+        doing = {"/extract": "Reading the page", "/verify": "Checking the answers", "/variant": "Writing the questions",
+                 "/regenerate": "Writing a replacement"}
+        action = next((v for k, v in doing.items() if k in request.url.path), "")
+        if request.url.path.endswith("/worksheets"):
+            action = "Writing the questions"
+        return JSONResponse({"detail": friendly(str(exc), action), **classify(str(exc))}, 502)
 
     app.include_router(router)
     app.mount("/", StaticFiles(directory=APP / "static", html=True), name="static")

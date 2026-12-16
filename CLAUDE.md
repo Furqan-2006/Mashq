@@ -13,11 +13,15 @@ Turns maths textbook PDFs and photos into worksheets and quizzes that a teacher 
 - Agents: `security-reviewer` (read-only) and `reading-regression-tester` (sends model requests: only when the user allows it, via `scripts/read_bench.py`).
 - `.mcp.json` adds context7 for library docs. GitHub goes through the `gh` CLI, which is already logged in.
 
+## Stability goal
+A run must finish without the teacher dealing with rate limits. The app waits and retries by itself (`withRetry` in `app/static/app.js`, hints from `app/feedback.py`), asks before a job is too big (`/api/plan/*`), tops up missing questions (`/fill`), and explains every failure in plain words. Limits and messages are documented in `docs/LIMITS.md`: keep it in step when limits or messages change.
+
 ## Rules for the questions
 - Questions come only from the book's own exercises. Only the values may change. No question may be generated that is not in the book.
 - Never reword the book's instruction. The code copies it, and a variant whose wording changed is rejected.
 - Exercises are read from the page text without a model. Examples and worked solutions never become questions.
 - Every answer is checked by a second solver and by the maths checker. A wrong or unchecked answer is flagged for the teacher, never silently shown as verified.
+- A factorising question's answer must multiply back to the question (`app/pipeline/algebra.py`, SymPy, no model). Writers often get this wrong, and two models can agree on a wrong answer, so never mark such a question verified on model agreement alone.
 - Maths is written as `$…$` (and `$$…$$`) for KaTeX. Never `\(…\)` in stored text.
 
 ## Models and providers
