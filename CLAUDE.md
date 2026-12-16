@@ -7,6 +7,12 @@ Turns maths textbook PDFs and photos into worksheets and quizzes that a teacher 
 - Tests: `.venv/bin/python -m pytest -q`. They use mock responses and fake providers, so they send nothing to a model.
 - Local reading model: `ollama create mashq-reader -f local/Modelfile` (see `.env.example`)
 
+## Project automations (`.claude/`)
+- Hooks ask before touching `.env`, `data/` or `material/` and before staging them, and run the tests after every edit under `app/` or `tests/`.
+- `/check-sheet [id]` reports weak questions on a saved worksheet, offline.
+- Agents: `security-reviewer` (read-only) and `reading-regression-tester` (sends model requests: only when the user allows it, via `scripts/read_bench.py`).
+- `.mcp.json` adds context7 for library docs. GitHub goes through the `gh` CLI, which is already logged in.
+
 ## Rules for the questions
 - Questions come only from the book's own exercises. Only the values may change. No question may be generated that is not in the book.
 - Never reword the book's instruction. The code copies it, and a variant whose wording changed is rejected.
