@@ -1,0 +1,6 @@
+# A page image plus the instructions need about 4,400 tokens and the reply a few thousand more,
+# but Ollama's default context is 4,096. Build it with:  ollama create mashq-reader -f local/Modelfile
+FROM qwen3-vl:4b-instruct
+PARAMETER num_ctx 12288
+# Reading should copy what is on the page, not get creative.
+PARAMETER temperature 0.1
