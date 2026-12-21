@@ -1,4 +1,5 @@
 import base64
+import logging
 import hashlib
 import sqlite3
 import tempfile
@@ -17,7 +18,9 @@ from .. import status
 from ..providers import last_used
 from ..profiles import all_bands
 
+log = logging.getLogger("uvicorn.error")
 router = APIRouter(prefix="/api")
+variant_lock = threading.Lock()  # one new set label at a time
 render_lock = threading.Lock()  # one headless browser at a time
 
 
@@ -330,6 +333,11 @@ def create_worksheet(request: Request, body: schemas.WorksheetRequest):
 @router.post("/worksheets/{worksheet_id}/variant")
 def create_variant(request: Request, worksheet_id: int):
     """Another sheet with the same settings but different questions."""
+    with variant_lock:
+        return _create_variant(request, worksheet_id)
+
+
+def _create_variant(request: Request, worksheet_id: int):
     state = _state(request)
     source = _worksheet(state.db, worksheet_id)
     members = _set_members(state.db, source)
@@ -513,7 +521,9 @@ def _build_pdf(worksheet: dict, questions: list[dict], key: bool) -> bytes:
         try:
             return render.render_pdf(render.build_html(worksheet, questions, key), worksheet["title"])
         except Exception as exc:
-            raise HTTPException(500, "Could not make the PDF. Is Google Chrome installed?") from exc
+            log.exception("PDF rendering failed")
+            raise HTTPException(500, f"Could not make the PDF ({type(exc).__name__}). Is Google Chrome installed? "
+                                     "The terminal running Mashq shows the details.") from exc
 
 
 @router.get("/worksheets/{worksheet_id}/preview")

@@ -799,7 +799,7 @@ def test_the_writer_is_asked_again_when_its_factors_do_not_multiply_back():
     replies = iter([
         {"items": [{"id": 0, "type": "short", "item": "$y^2+8y-112$", "answer": "$(y+14)(y-8)$",
                     "solution_steps": ["x"]}]},
-        {"items": [{"id": 0, "type": "short", "item": "$y^2+6y-112$", "answer": "$(y+14)(y-8)$",
+        {"items": [{"id": 0, "type": "short", "item": "$y^2+6y-91$", "answer": "$(y+13)(y-7)$",
                     "solution_steps": ["x"]}]}])
 
     class Writer(FakeProvider):
@@ -807,7 +807,7 @@ def test_the_writer_is_asked_again_when_its_factors_do_not_multiply_back():
             return next(replies)
 
     made = generate.generate_questions(Writer(), 9, exercises, {"easy": 1}, ["short"])
-    assert len(made) == 1 and "y^2+6y-112" in made[0]["text"]
+    assert len(made) == 1 and "y^2+6y-91" in made[0]["text"]
 
 
 def test_a_model_that_cannot_run_without_reasoning_is_asked_to_reason_briefly():
@@ -835,7 +835,7 @@ def test_the_report_says_why_questions_were_rejected():
 
     class Writer(FakeProvider):
         def generate_json(self, task, instructions, data, schema, image=None):
-            wrote = {0: entry(0, "$y^2+6y-112$", "$(y+14)(y-8)$"),    # right
+            wrote = {0: entry(0, "$y^2+4y-12$", "$(y+6)(y-2)$"),    # right
                      1: entry(1, "$y^2+9y-91$", "$(y+13)(y-7)$"),     # factors do not multiply back
                      2: entry(2, "Find the roots of $y^2+6y-40$", "$y=4$")}  # changed the wording
             return {"items": [wrote[t["id"]] for t in data["tasks"]]}

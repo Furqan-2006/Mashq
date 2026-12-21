@@ -96,6 +96,8 @@ def _same(a, b) -> bool:
     difference = a - b
     if difference.free_symbols:
         return False
+    if a.is_Integer and b.is_Integer:
+        return False  # exact whole numbers are never 'rounded'
     # Allow answers rounded to about three decimal places, but never treat two different
     # tiny numbers as equal.
     gap, size = abs(sp.N(difference)), max(abs(sp.N(a)), abs(sp.N(b)))

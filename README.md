@@ -17,7 +17,7 @@ To try the screens without a key, run `MASHQ_PROVIDER=fake ./run.sh`. The conten
 
 Run the tests with `.venv/bin/python -m pytest`.
 
-Nemotron (NVIDIA's API) answers first. When it is busy or rate limited, Gemini takes over, then any backup provider. Set `MASHQ_PROVIDER=gemini` to put Gemini first again. With an `OPENROUTER_API_KEY`, OpenRouter also joins as a pool of models for each job (reading, writing, checking); see `.env.example`.
+`.env.example` sets `MASHQ_PROVIDER=hybrid` (pages are read by Ollama on this computer, questions by Groq, OpenRouter or Gemini). Without Ollama, set `MASHQ_PROVIDER=nvidia` or `gemini`. With `nvidia`, Nemotron (NVIDIA's API) answers first. When it is busy or rate limited, Gemini takes over, then any backup provider. Set `MASHQ_PROVIDER=gemini` to put Gemini first again. With an `OPENROUTER_API_KEY`, OpenRouter also joins as a pool of models for each job (reading, writing, checking); see `.env.example`.
 
 On the free tiers, NVIDIA and Google may log or use what you send, and NVIDIA's free tier is for trying models, not production. Read the terms and upload no student data.
 

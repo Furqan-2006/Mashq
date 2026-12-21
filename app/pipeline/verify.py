@@ -39,8 +39,15 @@ def _text_key(value: str) -> str:
 
 def values_in(answer: str) -> list[str]:
     """Read values from a typed answer such as '$x = 2$ or $x = 3$'."""
-    parts = re.split(r",|;|\bor\b|\band\b", answer.replace("$", ""))
-    return [to_expression(re.sub(r"^\s*[A-Za-z]\s*=", "", part).strip(" .")) for part in parts if part.strip(" .")]
+    text = answer.replace("$", "")
+    if re.search(r"\([^()]*,[^()]*\)", text):
+        return []  # an ordered pair or interval: leave it to a person
+    text = re.sub(r"(?<=\d),(?=\d{3}(?!\d))", "", text)  # 1,000 is one number
+    text = re.sub(r"\\%|%|\^\{?\\circ\}?|\\circ|\\text\{[^}]*\}", "", text)
+    text = re.sub(r"\bRs\.?\s*", "", text)
+    parts = re.split(r",|;|\bor\b|\band\b", text)
+    cleaned = [re.sub(r"(?<=[\d}])\s+[A-Za-z]{1,10}\.?$", "", re.sub(r"^\s*[A-Za-z]\s*=", "", part).strip(" .")) for part in parts]
+    return [to_expression(part.strip()) for part in cleaned if part.strip()]
 
 
 def _compare(question: dict, solution: Solution, values: list[str]) -> bool | None:

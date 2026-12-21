@@ -10,6 +10,8 @@ NUMBERED = re.compile(r"^\s*(?:\*\*)?(\d{1,2})[.)](?:\*\*)?(?:\s+(.*))?$")  # a 
 JUST_A_NUMBER = re.compile(r"^\s*\d{1,2}[.)]?\s*$")
 CHOOSE = re.compile(r"correct (answer|option)|\bchoose\b|\bencircle\b", re.I)
 # (i), (ii), (a) ... at the start of a line or after a space.
+IMPERATIVE = re.compile(r"^\s*(factori[sz]e|simplify|solve|find|evaluate|expand|calculate|prove|show|verify|express|convert|write|add|subtract|multiply|divide|draw|construct|plot|determine|compute|reduce|resolve)\b", re.I)
+# (i), (ii), (a) ... at the start of a line or after a space.
 LABEL = re.compile(r"(?:^|(?<=\s))\(([ivx]{1,5}|[a-h])\)(?=\s|\$)")
 
 
@@ -56,6 +58,8 @@ def _parse(title: str, markdown: str, page: int, inside: bool | None) -> list[di
             text = numbered[2] or ""
             if CHOOSE.search(text):
                 heading = text
+            elif IMPERATIVE.match(text):
+                heading = ""  # a new instruction ends the earlier 'choose' block
             current = {"number": numbered[1], "lead": "", "parts": [], "heading": heading or text}
             questions.append(current)
             line = text

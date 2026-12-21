@@ -60,8 +60,19 @@ def plain(text: str) -> str:
 
 
 def _shape(item: str) -> str:
-    """The item with every number removed, to test that only values changed."""
-    return re.sub(r"\d+", "#", plain(item).replace("-", "").replace("+", ""))
+    """The item with every number replaced by #, keeping brackets and the + or - between terms."""
+    text = re.sub(r"&[a-z]+;|\\(left|right|displaystyle|quad|qquad)(?![a-z])|\\[,;! ]", " ", item)
+    text = re.sub(r"\\[dt]frac", r"\\frac", text)
+    text = re.sub(r"[\s$*.,:;]+", "", text).lower()
+    text = re.sub(r"\d+", "#", text)
+    text = re.sub(r"([\^_])\{(#|[a-z])\}", r"\1\2", text)  # x^{2} is x^2
+    text = re.sub(r"(^|[({\[=*/^<>])[+-]", r"\1", text)  # a sign in front of a number is part of the value
+    return text.replace("+", "\u00b1").replace("-", "\u00b1")
+
+
+def numbers_unchanged(original: str, new: str) -> bool:
+    """True if an item with numbers came back word for word."""
+    return bool(re.search(r"\d", original)) and plain(original) == plain(new)
 
 
 def only_values_changed(original: str, new: str) -> bool:
@@ -198,6 +209,9 @@ def _reject_reason(variant: Variant, source: dict, types: list[str]) -> str | No
         return "used a question type that was not ticked"
     if not only_values_changed(source["item"], variant.item):
         return "changed more than the values of the book's question"
+    if numbers_unchanged(source["item"], variant.item) and not re.search(
+            r"\b(prove|show that|verify)\b", f"{source['instruction']} {source['item']}".lower()):
+        return "gave the book's question with the same numbers"
     if variant.type == "mcq":
         options = variant.options
         if is_true_false(source):

@@ -64,6 +64,7 @@ LOST_ESCAPES = {"\b": "\\b", "\f": "\\f", "\t": "\\t", "\r": "\\r"}
 def repair_latex(value):
     """Restore lost backslashes and use $ for all maths."""
     if isinstance(value, str):
+        value = re.sub(r"\n(?=(?:eq|e|u|otin|abla|eg|ot|mid|parallel|leq|geq|less|gtr|cong|sim|rightarrow|leftarrow)(?![A-Za-z]))", r"\\n", value)
         value = re.sub(r"[\x08\x0c\t\r](?=[A-Za-z])", lambda m: LOST_ESCAPES[m[0]], value)
         value = re.sub(r"(?<!\\)\\\(\s*(.+?)\s*\\\)", r"$\1$", value, flags=re.S)
         return re.sub(r"(?<!\\)\\\[\s*(.+?)\s*\\\]", r"$$\1$$", value, flags=re.S)

@@ -4,5 +4,5 @@ data/
 __pycache__/
 .pytest_cache/
 *.pdf
-material/*.claude/settings.local.json
 material/
+.claude/settings.local.json
