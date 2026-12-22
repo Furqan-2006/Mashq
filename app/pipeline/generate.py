@@ -61,8 +61,20 @@ def plain(text: str) -> str:
 
 
 def _shape(item: str) -> str:
-    """The item with every number removed, to test that only values changed."""
-    return re.sub(r"\d+", "#", plain(item).replace("-", "").replace("+", ""))
+    """The item with every number replaced by #, keeping brackets and the + or - between terms."""
+    text = re.sub(r"&[a-z]+;|\\(left|right|displaystyle|quad|qquad)(?![a-z])|\\[,;! ]", " ", item)
+    text = re.sub(r"\\[dt]frac", r"\\frac", text)
+    text = re.sub(r"[\s$*.,:;]+", "", text).lower()
+    text = re.sub(r"\d+", "#", text)
+    text = re.sub(r"([\^_])\{(#|[a-z])\}", r"\1\2", text)  # x^{2} is x^2
+    text = re.sub(r"(?<![#a-z\\^_])([a-z]+)", r"#\1", text)  # x is 1x, so giving it a coefficient is a value change
+    text = re.sub(r"(^|[({\[=*/^<>])[+-]", r"\1", text)  # a sign in front of a number is part of the value
+    return text.replace("+", "\u00b1").replace("-", "\u00b1")
+
+
+def numbers_unchanged(original: str, new: str) -> bool:
+    """True if an item with numbers came back word for word."""
+    return bool(re.search(r"\d", original)) and plain(original) == plain(new)
 
 
 def only_values_changed(original: str, new: str) -> bool:
@@ -199,6 +211,9 @@ def _reject_reason(variant: Variant, source: dict, types: list[str]) -> str | No
         return "used a question type that was not ticked"
     if not only_values_changed(source["item"], variant.item):
         return "changed more than the values of the book's question"
+    if numbers_unchanged(source["item"], variant.item) and not re.search(
+            r"\b(prove|show that|verify)\b", f"{source['instruction']} {source['item']}".lower()):
+        return "gave the book's question with the same numbers"
     if variant.type == "mcq":
         options = variant.options
         if is_true_false(source):
@@ -213,7 +228,7 @@ def _reject_reason(variant: Variant, source: dict, types: list[str]) -> str | No
     if variant.type != "mcq" and not re.search(r"[A-Za-z0-9]", variant.answer.replace("_", "")) \
             and not re.search(r"[A-Za-z0-9]", " ".join(variant.solution_steps)):
         return "came with a blank answer"
-    if any(re.search(r"\$[^$]*\?[^$]*\$", t) for t in (variant.answer, *variant.solution_steps)):
+    if any("?" in part for t in (variant.answer, *variant.solution_steps) for part in latex.MATH.split(t)[1::2]):
         return "had an unfinished answer (a ? left in the maths)"
     if any(latex.broken_maths(t) for t in (variant.item, variant.answer, *variant.solution_steps)):
         return "had maths that could not be shown (broken symbols)"
@@ -311,15 +326,16 @@ def generate_questions(provider: Provider, grade: int, exercises: list[dict], co
             candidates.append((variant.id, _record(variant, source, allowed_types(source, types)), source))
         # A factorisation that does not multiply back is the writer's mistake: reject it, so it is asked again.
         with ThreadPoolExecutor(4) as pool:  # each check runs SymPy in its own process
-            sound = list(pool.map(lambda c: algebra.restates(c[1]["text"], c[1]["answer"]) is not False, candidates))
+            judged = list(pool.map(lambda c: algebra.restates(c[1]["text"], c[1]["answer"]), candidates))
             # New values often leave a quartic that does not factorise; the book's own always does.
             workable = list(pool.map(lambda c: not (algebra.factorable(f"{c[2]['instruction']}\n{c[2]['item']}")
                                                     and algebra.factorable(c[1]["text"]) is False), candidates))
-        for (task, record, _), ok, can in zip(candidates, sound, workable):
+        for (task, record, _), verdict, can in zip(candidates, judged, workable):
             if not can:
                 reject("did not factorise with whole numbers after the values were changed")
                 continue
-            if record["type"] != "mcq" and algebra.restates(record["text"], record["answer"]) is not True:
+            ok = verdict is not False
+            if record["type"] != "mcq" and verdict is not True:
                 # The writer could not factorise it, but SymPy can: the answer is worked out, not guessed.
                 computed = algebra.computed_answer(record["text"])
                 if computed:

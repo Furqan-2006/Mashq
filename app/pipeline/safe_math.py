@@ -96,6 +96,8 @@ def _same(a, b) -> bool:
     difference = a - b
     if difference.free_symbols:
         return False
+    if a.is_Integer and b.is_Integer:
+        return False  # exact whole numbers are never 'rounded'
     # Allow answers rounded to about three decimal places, but never treat two different
     # tiny numbers as equal.
     gap, size = abs(sp.N(difference)), max(abs(sp.N(a)), abs(sp.N(b)))
@@ -141,6 +143,8 @@ def _run(job: dict) -> bool | None:
             tex = sp.latex(base) if base.is_Symbol else f"({sp.latex(base)})"
             parts.append(tex if power == 1 else f"{tex}^{{{power}}}")
         return "".join(parts)
+    if job["kind"] == "expanded":
+        return sp.expand(values[0]) == values[0]
     if job["kind"] == "factorable":
         constant, factors = sp.factor_list(sp.nsimplify(values[0], rational=True))
         return abs(constant) != 1 or sum(m for _, m in factors) >= 2
@@ -192,6 +196,11 @@ def fully_factored(expression: str) -> bool | None:
 def factor_latex(expression: str) -> str | None:
     """The complete factorisation over whole numbers as LaTeX, or None if there is none."""
     return _call({"kind": "factor_tex", "values": [expression]})
+
+
+def is_expanded(expression: str) -> bool | None:
+    """False if multiplying out would change how the expression is written (brackets still to open)."""
+    return _call({"kind": "expanded", "values": [expression]})
 
 
 def factorable(expression: str) -> bool | None:

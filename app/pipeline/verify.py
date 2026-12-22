@@ -39,8 +39,15 @@ def _text_key(value: str) -> str:
 
 def values_in(answer: str) -> list[str]:
     """Read values from a typed answer such as '$x = 2$ or $x = 3$'."""
-    parts = re.split(r",|;|\bor\b|\band\b", answer.replace("$", ""))
-    return [to_expression(re.sub(r"^\s*[A-Za-z]\s*=", "", part).strip(" .")) for part in parts if part.strip(" .")]
+    text = answer.replace("$", "")
+    if re.search(r"\([^()]*,[^()]*\)", text):
+        return []  # an ordered pair or interval: leave it to a person
+    text = re.sub(r"(?<=\d),(?=\d{3}(?!\d))", "", text)  # 1,000 is one number
+    text = re.sub(r"\\%|%|\^\{?\\circ\}?|\\circ|\\text\{[^}]*\}", "", text)
+    text = re.sub(r"\bRs\.?\s*", "", text)
+    parts = re.split(r",|;|\bor\b|\band\b", text)
+    cleaned = [re.sub(r"(?<=[\d}])\s+[A-Za-z]{1,10}\.?$", "", re.sub(r"^\s*[A-Za-z]\s*=", "", part).strip(" .")) for part in parts]
+    return [to_expression(part.strip()) for part in cleaned if part.strip()]
 
 
 def _compare(question: dict, solution: Solution, values: list[str]) -> bool | None:
@@ -79,15 +86,22 @@ def _as_sent(question: dict, number: int) -> dict:
     return data
 
 
+TWO_RIGHT = "Two of the options are equal, so there may be two right answers."
+
+
+def _options_clash(question: dict) -> bool:
+    return question.get("type") == "mcq" and safe_math.all_different(
+        [to_expression(o) for o in question["options"]]) is False
+
+
 def _judge(question: dict, solution: Solution) -> tuple[str, str]:
+    if _options_clash(question):  # before anything can call it verified
+        return "mismatch", TWO_RIGHT
     factored = algebra.restates(question["text"], question["answer"])  # no model needed
     if factored is False:
         return "mismatch", "SymPy shows the answer is not equal to the expression in the question (or a factor can be factorised further)."
     if factored:
         return "verified", "The answer equals the expression in the question (checked with SymPy)."
-    if question["type"] == "mcq" and safe_math.all_different(
-            [to_expression(o) for o in question["options"]]) is False:
-        return "mismatch", "Two of the options are equal, so there may be two right answers."
     if not solution.solvable:
         return "manual", "The second solver could not solve this as written."
 
@@ -158,20 +172,20 @@ def algebra_corrections(questions: list[dict]) -> list[tuple[dict, str, str]]:
 
     This fixes worksheets made before the check existed: a wrong answer never stays 'verified'.
     """
-    fixes = []
-    for question in questions:
-        if question["check_status"] == "unchecked" or "Edited by you" in (question.get("check_note") or ""):
-            continue
-        status, note = _judge_factors(question)
-        if status and status != question["check_status"]:
-            fixes.append((question, status, note))
-    return fixes
+    judged = [q for q in questions
+              if q["check_status"] != "unchecked" and "Edited by you" not in (q.get("check_note") or "")]
+    with ThreadPoolExecutor(4) as pool:  # each check is its own SymPy process
+        results = list(pool.map(_judge_factors, judged))
+    return [(q, status, note) for q, (status, note) in zip(judged, results)
+            if status and status != q["check_status"]]
 
 
 def _judge_factors(question: dict) -> tuple[str | None, str]:
     factored = algebra.restates(question["text"], question["answer"])
     if factored is None:
         return None, ""
+    if _options_clash(question):
+        return "mismatch", TWO_RIGHT
     if factored is False:
         return "mismatch", ("SymPy shows the answer is not equal to the expression in the question "
                             "(or a factor can be factorised further).")

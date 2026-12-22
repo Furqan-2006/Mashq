@@ -245,3 +245,16 @@ def test_a_missing_chrome_is_reported_on_the_status_page(client, monkeypatch):
     monkeypatch.setattr(status, "has_chrome", lambda: False)
     problems = client.get("/api/status").json()["problems"]
     assert any("Chrome" in p for p in problems)
+
+
+def test_regenerating_does_not_repeat_another_sheet_of_the_set(client, png, monkeypatch):
+    from app.pipeline import generate
+    first = make_worksheet(client, png, counts={"easy": 2, "medium": 2, "hard": 2}, types=["short"])
+    second = client.post(f"/api/worksheets/{first['id']}/variant").json()
+    real, seen = generate.generate_questions, {}
+    def spy(*args, **kwargs):
+        seen["earlier"] = kwargs.get("earlier")
+        return real(*args, **kwargs)
+    monkeypatch.setattr(generate, "generate_questions", spy)
+    client.post(f"/api/questions/{second['questions'][0]['id']}/regenerate")
+    assert {q["text"] for q in seen["earlier"]} == {q["text"] for q in first["questions"]}

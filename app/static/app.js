@@ -2,7 +2,6 @@
 // Model output and uploaded text only ever reach the page through textContent or .value.
 
 const $ = (id) => document.getElementById(id);
-const PARALLEL_PAGES = 3;
 const TYPE_NAMES = { mcq: "Multiple choice", fill_blank: "Fill in the blank", matching: "Matching",
   short: "Short", word_problem: "Word problem", long: "Long", proof: "Proof / derivation" };
 const state = { config: null, sources: [], pages: [], worksheet: null, busy: false, stop: false };
@@ -683,6 +682,7 @@ async function showStatus() {
   $("status-dialog").showModal();
 }
 
+$("stop").addEventListener("click", () => { state.stop = true; notice("Stopping…"); });
 $("status-button").addEventListener("click", () => run(showStatus));
 $("status-close").addEventListener("click", () => $("status-dialog").close());
 

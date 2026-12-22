@@ -50,7 +50,7 @@ The chosen grade loads a profile from a config file, so no grade is hard-coded. 
 
 | Grades | Typical question types | Layout and language | Time factor |
 | --- | --- | --- | --- |
-| 1 to 5 | Fill in the blank, matching, MCQ, one-step sums | Large print, very simple wording | 1.3 |
+| 1 to 5 | Fill in the blank, MCQ, short one-step sums (matching is not generated) | Large print, very simple wording | 1.3 |
 | 6 to 8 | MCQ, short, simple word problems | Medium print, plain wording | 1.15 |
 | 9 to 10 | MCQ, short, long, basic proofs | Standard print | 1.0 |
 | 11 to 12 | Short, long, derivations, multi-step problems | Standard print, formal wording | 1.0 |

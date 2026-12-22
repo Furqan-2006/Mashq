@@ -1,4 +1,5 @@
 import base64
+import logging
 import hashlib
 import sqlite3
 import tempfile
@@ -17,7 +18,9 @@ from .. import status
 from ..providers import last_used
 from ..profiles import all_bands
 
+log = logging.getLogger("uvicorn.error")
 router = APIRouter(prefix="/api")
+variant_lock = threading.Lock()  # one new set label at a time
 render_lock = threading.Lock()  # one headless browser at a time
 
 
@@ -334,9 +337,7 @@ def create_variant(request: Request, worksheet_id: int):
     state = _state(request)
     source = _worksheet(state.db, worksheet_id)
     members = _set_members(state.db, source)
-    labels = {w["requested"].get("label", "A") for w in members}
-    free = [letter for letter in "ABCDEFGHIJ" if letter not in labels]
-    if not free:
+    if len(members) >= 10:
         raise HTTPException(400, "A set can have at most 10 sheets.")
     settings = dict(source["requested"])
     exercises = settings.get("exercises") or generate.list_exercises(state.provider, source["content"])
@@ -344,15 +345,23 @@ def create_variant(request: Request, worksheet_id: int):
     base = settings.get("base_title") or source["title"]
     earlier = [q for w in members for q in _questions(state.db, w["id"])]
     report: dict = {}
+    # Writing takes minutes, so it runs outside the lock. Only choosing the letter and saving are locked,
+    # so two sheets asked for at once never get the same letter.
     records = generate.generate_questions(state.provider, source["grade"], exercises, settings["counts"],
                                           settings["types"], earlier=earlier, report=report)
     settings.update(exercises=exercises, set=set_id, base_title=base)
-    if not source["requested"].get("set"):  # the first sheet becomes Set A
-        state.db.update("worksheets", source["id"], title=f"{base} (Set A)",
-                        requested={**settings, "label": "A"})
-    new_id = state.db.insert(
-        "worksheets", title=f"{base} (Set {free[0]})", mode=source["mode"], grade=source["grade"],
-        requested={**settings, "label": free[0]}, content=source["content"])
+    with variant_lock:
+        source = _worksheet(state.db, worksheet_id)
+        labels = {w["requested"].get("label", "A") for w in _set_members(state.db, source)}
+        free = [letter for letter in "ABCDEFGHIJ" if letter not in labels]
+        if not free:
+            raise HTTPException(400, "A set can have at most 10 sheets.")
+        if not source["requested"].get("set"):  # the first sheet becomes Set A
+            state.db.update("worksheets", source["id"], title=f"{base} (Set A)",
+                            requested={**settings, "label": "A"})
+        new_id = state.db.insert(
+            "worksheets", title=f"{base} (Set {free[0]})", mode=source["mode"], grade=source["grade"],
+            requested={**settings, "label": free[0]}, content=source["content"])
     for record in records:
         state.db.insert("questions", worksheet_id=new_id, **record)
     _refresh_estimate(state.db, new_id)
@@ -479,9 +488,11 @@ def regenerate(request: Request, question_id: int):
     exercises = worksheet["requested"].get("exercises") or generate.list_exercises(
         state.provider, worksheet["content"])
     types = worksheet["requested"]["types"] if question["type"] == "matching" else [question["type"]]
+    others = [q for w in _set_members(state.db, worksheet) if w["id"] != worksheet["id"]
+              for q in _questions(state.db, w["id"])]  # never repeat a question from another sheet of the set
     record = generate.generate_questions(
         state.provider, worksheet["grade"], exercises, {question["difficulty"]: 1},
-        types, avoid)[0]
+        types, avoid, earlier=others)[0]
     state.db.update("questions", question_id, **record, check_status="unchecked", check_note="",
                     approved=False, image_path=None)
     _refresh_estimate(state.db, worksheet["id"])
@@ -519,7 +530,9 @@ def _build_pdf(worksheet: dict, questions: list[dict], key: bool) -> bytes:
         try:
             return render.render_pdf(render.build_html(worksheet, questions, key), worksheet["title"])
         except Exception as exc:
-            raise HTTPException(500, "Could not make the PDF. Is Google Chrome installed?") from exc
+            log.exception("PDF rendering failed")
+            raise HTTPException(500, f"Could not make the PDF ({type(exc).__name__}). Is Google Chrome installed? "
+                                     "The terminal running Mashq shows the details.") from exc
 
 
 @router.get("/worksheets/{worksheet_id}/preview")

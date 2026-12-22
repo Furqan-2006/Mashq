@@ -71,6 +71,8 @@ cause of waiting.
 | "No model can read pages" | Nothing set up to read | Set up the local model, or add a key |
 | "Ollama does not have the model" | `mashq-reader` not built | `ollama create mashq-reader -f local/Modelfile` |
 | "These topics have N exercise items" | Fewer exercises than questions | Choose more pages, or ask for fewer |
+| "gave the book's question with the same numbers" | A written question was the book's own, unchanged | Nothing: it is rejected and asked for again |
+| "Could not make the PDF (ErrorName)" | Chrome failed to start or render | Read the terminal running Mashq for the real error |
 | "N pages could not be read" | Busy or failed | Press **Read selected pages** again: only those are retried |
 
 ## What Mashq checks, and what it cannot

@@ -9,6 +9,7 @@ FACTORISE = re.compile(r"\bfactori[sz]e\b|\bresolve into factors\b|\bfactors? of
 # "Find product of", "Expand", "Simplify": the answer must equal the expression (letters only, so
 # a rounded log-table answer is never judged here).
 EXPRESSION = re.compile(r"\bproduct\b|\bexpand\b|\bsimplify\b", re.I)
+MULTIPLY_OUT = re.compile(r"\bproduct\b|\bexpand\b", re.I)
 
 
 def _maths(text: str) -> list[str]:
@@ -48,6 +49,11 @@ def restates(text: str, answer: str) -> bool | None:
     if not same:
         return False
     if not factorising:
+        # Equal is not enough: the question itself is equal. The answer must do what was asked.
+        if re.sub(r"\s", "", factors) == re.sub(r"\s", "", asked):
+            return False
+        if MULTIPLY_OUT.search(instruction):
+            return safe_math.is_expanded(factors) is not False
         return True
     # Equal, but the factors must really be a product, not the expression written again.
     if not (_is_product(factors) and re.sub(r"\s", "", factors) != re.sub(r"\s", "", asked)):

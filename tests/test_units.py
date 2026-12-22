@@ -814,7 +814,7 @@ def test_the_writer_is_asked_again_when_its_factors_do_not_multiply_back():
     replies = iter([
         {"items": [{"id": 0, "type": "short", "item": "$y^2+8y-112$", "answer": "$(y+14)(y-8)$",
                     "solution_steps": ["x"]}]},
-        {"items": [{"id": 0, "type": "short", "item": "$y^2+6y-112$", "answer": "$(y+14)(y-8)$",
+        {"items": [{"id": 0, "type": "short", "item": "$y^2+6y-91$", "answer": "$(y+13)(y-7)$",
                     "solution_steps": ["x"]}]}])
 
     class Writer(FakeProvider):
@@ -822,7 +822,7 @@ def test_the_writer_is_asked_again_when_its_factors_do_not_multiply_back():
             return next(replies)
 
     made = generate.generate_questions(Writer(), 9, exercises, {"easy": 1}, ["short"])
-    assert len(made) == 1 and "y^2+6y-112" in made[0]["text"]
+    assert len(made) == 1 and "y^2+6y-91" in made[0]["text"]
 
 
 def test_a_model_that_cannot_run_without_reasoning_is_asked_to_reason_briefly():
@@ -850,7 +850,7 @@ def test_the_report_says_why_questions_were_rejected():
 
     class Writer(FakeProvider):
         def generate_json(self, task, instructions, data, schema, image=None):
-            wrote = {0: entry(0, "$y^2+6y-112$", "$(y+14)(y-8)$"),    # right
+            wrote = {0: entry(0, "$y^2+4y-12$", "$(y+6)(y-2)$"),    # right, with new numbers
                      1: entry(1, "$y^2+9y-90$", "$(y+13)(y-7)$"),     # factors do not multiply back
                      2: entry(2, "Find the roots of $y^2+6y-40$", "$y=4$")}  # changed the wording
             return {"items": [wrote[t["id"]] for t in data["tasks"]]}
@@ -974,7 +974,7 @@ def test_a_variant_that_no_longer_factorises_is_rejected_but_a_book_one_that_doe
 def test_a_blank_answer_is_rejected():
     book = {"ref": "1(i)", "instruction": "Factorize:", "item": "$x^2+5x+6$", "topic": "E", "page": 1,
             "difficulty": "easy"}
-    variant = generate.Variant(id=0, type="short", item="$x^2+5x+6$", answer="_____", solution_steps=[])
+    variant = generate.Variant(id=0, type="short", item="$x^2+7x+12$", answer="_____", solution_steps=[])
     assert generate._reject_reason(variant, book, ["short"]) == "came with a blank answer"
 
 
@@ -1001,3 +1001,44 @@ def test_a_lone_variable_factor_has_no_brackets():
     text = "Factorize:\n$(x^2-4x+1)(x^2-4x+2)-2$"
     answer = algebra.computed_answer(text)
     assert "(x)" not in answer and algebra.restates(text, answer) is True
+
+
+def test_an_answer_that_only_copies_the_question_is_not_verified():
+    from app.pipeline import algebra
+    product = "Find product of\n$(a+b)(a^2-ab+b^2)$"
+    assert algebra.restates(product, "$(a+b)(a^2-ab+b^2)$") is False
+    assert algebra.restates(product, "$(a^2-ab+b^2)(a+b)$") is False  # still not multiplied out
+    assert algebra.restates(product, "$a^3+b^3$") is True
+    assert algebra.restates("Simplify\n$\\frac{x^2-1}{x-1}$", "$\\frac{x^2-1}{x-1}$") is False
+
+
+def test_a_multiple_choice_question_with_two_right_options_is_never_verified():
+    from app.models.schemas import Solution
+    q = {"type": "mcq", "text": "Factorize:\n$x^2+3x+2$", "answer": "$(x+1)(x+2)$", "correct_option": 0,
+         "options": ["$(x+1)(x+2)$", "$(x+2)(x+1)$", "$(x-1)(x-2)$", "$(x+3)(x+1)$"], "answer_values": [],
+         "needs_figure": False, "pairs": [], "check_status": "verified", "check_note": ""}
+    assert verify._judge(q, Solution(solvable=False))[0] == "mismatch"
+    assert [status for _, status, _ in verify.algebra_corrections([q])] == ["mismatch"]
+
+
+def test_a_question_mark_in_the_words_of_a_step_is_fine():
+    book = {"ref": "1(i)", "instruction": "Factorize:", "item": "$x^2+5x+6$", "topic": "E", "page": 1,
+            "difficulty": "easy"}
+    variant = generate.Variant(id=0, type="short", item="$x^2+7x+12$", answer="$(x+3)(x+4)$",
+                               solution_steps=["Which two numbers multiply to $12$? Try $3$ and $4$."])
+    assert generate._reject_reason(variant, book, ["short"]) is None
+    variant.solution_steps = ["$(x^2+7x)^2-?$"]
+    assert "unfinished" in generate._reject_reason(variant, book, ["short"])
+
+
+def test_the_book_coefficient_of_one_may_get_a_number():
+    assert generate.only_values_changed("$x^4+x^2+25$", "$x^4+6x^2+25$")
+    assert generate.only_values_changed("$(9x^2-4y^2)^2-(4x^2-y^2)^2$", "$(16x^2-9y^2)^2-(9x^2-4y^2)^2$")
+    assert not generate.only_values_changed("$9x^2-4y^2+4$", "$25x^2-9y^2$")  # a term was dropped
+
+
+def test_a_lost_neq_is_restored_only_inside_maths():
+    from app.providers.base import repair_latex
+    assert repair_latex("$a \neq b$") == "$a \\neq b$"
+    assert repair_latex("Let $t = x^2$.\nu = 5") == "Let $t = x^2$.\nu = 5"   # a real line break
+    assert repair_latex("Step 1\ne = 2.718") == "Step 1\ne = 2.718"
