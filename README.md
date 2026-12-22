@@ -97,4 +97,4 @@ docs/       architecture and build plan
 
 ## Licence
 
-Not chosen yet. Note that PyMuPDF is licensed under AGPL or a commercial licence, which affects this choice.
+GNU Affero General Public License v3.0 (see [LICENSE](LICENSE)). It matches PyMuPDF, which Mashq depends on and which is also AGPL.
