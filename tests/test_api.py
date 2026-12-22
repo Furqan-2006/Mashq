@@ -223,3 +223,18 @@ def test_filling_goes_by_the_total_not_by_difficulty(client, png):
         client.delete(f"/api/questions/{q['id']}")
     filled = client.post(f"/api/worksheets/{sheet['id']}/fill").json()
     assert len(filled["questions"]) == 6 and filled["report"]["asked"] == 2
+
+
+def test_filling_a_set_sheet_does_not_repeat_the_other_sheets(client, png, monkeypatch):
+    from app.pipeline import generate
+    first = make_worksheet(client, png, counts={"easy": 2, "medium": 2, "hard": 2}, types=["short"])
+    second = client.post(f"/api/worksheets/{first['id']}/variant").json()
+    for q in second["questions"][:2]:
+        client.delete(f"/api/questions/{q['id']}")
+    real, seen = generate.generate_questions, {}
+    def spy(*args, **kwargs):
+        seen["earlier"] = kwargs.get("earlier")
+        return real(*args, **kwargs)
+    monkeypatch.setattr(generate, "generate_questions", spy)
+    client.post(f"/api/worksheets/{second['id']}/fill")
+    assert {q["text"] for q in seen["earlier"]} == {q["text"] for q in first["questions"]}

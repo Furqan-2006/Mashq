@@ -603,7 +603,8 @@ def clean_env(monkeypatch):
     for name in ("MASHQ_PROVIDER", "OPENROUTER_API_KEY", "MASHQ_POOL_READ", "MASHQ_POOL_WRITE",
                  "MASHQ_POOL_CHECK", "MASHQ_BACKUP_URL", "MASHQ_BACKUP_KEY", "MASHQ_BACKUP_MODEL",
                  "MASHQ_BACKUP2_URL", "MASHQ_BACKUP2_KEY", "MASHQ_BACKUP2_MODEL", "MASHQ_BACKUP2_READ_MODEL",
-                 "NVIDIA_API_KEY"):
+                 "NVIDIA_API_KEY", "MASHQ_LOCAL_READS", "MASHQ_LOCAL_WRITES", "MASHQ_LOCAL_MODEL",
+                 "MASHQ_LOCAL_READ_MODEL", "MASHQ_LOCAL_TIMEOUT"):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setattr("app.config.ROOT", Path("/nonexistent"))
 
@@ -678,6 +679,9 @@ def test_local_settings_and_order(monkeypatch):
     monkeypatch.delenv("MASHQ_LOCAL_READ_MODEL", raising=False)
     assert load_settings().local is None
     monkeypatch.setenv("MASHQ_LOCAL_READ_MODEL", "vision:4b")
+    assert load_settings().local is None  # switched off until a job is turned on
+    monkeypatch.setenv("MASHQ_LOCAL_READS", "1")
+    monkeypatch.setenv("MASHQ_LOCAL_WRITES", "1")
     local = load_settings().local
     assert local["base_url"] == "http://localhost:11434/v1" and local["model"] == "vision:4b"
 
@@ -725,15 +729,15 @@ def test_hybrid_settings_build_two_orders():
     names = lambda p: [getattr(x, "name", "gemini") for x in p.providers]
     assert names(provider.reading) == ["localhost", "backup.example", "gemini"]
     assert names(provider.other) == ["backup.example", "gemini", "localhost"]
-    with pytest.raises(ValueError, match="hybrid needs"):
-        make_provider(settings_with(provider="hybrid", api_key="g"))
+    assert make_provider(settings_with(provider="hybrid", api_key="g")).__class__.__name__ == "GeminiProvider"
 
 
 def test_a_note_after_a_value_in_the_env_file_is_ignored(tmp_path, monkeypatch):
     (tmp_path / ".env").write_text(
-        'MASHQ_LOCAL_READ_MODEL=vision:4b\nMASHQ_LOCAL_MODEL=  # empty: the same\n'
+        'MASHQ_LOCAL_READ_MODEL=vision:4b\nMASHQ_LOCAL_READS=1\nMASHQ_LOCAL_WRITES=yes\nMASHQ_LOCAL_MODEL=  # empty: the same\n'
         'MASHQ_LOCAL_TIMEOUT=900  # seconds\nMASHQ_TOKEN="a #b"\n')
-    for name in ("MASHQ_LOCAL_READ_MODEL", "MASHQ_LOCAL_MODEL", "MASHQ_LOCAL_TIMEOUT", "MASHQ_TOKEN"):
+    for name in ("MASHQ_LOCAL_READ_MODEL", "MASHQ_LOCAL_MODEL", "MASHQ_LOCAL_TIMEOUT", "MASHQ_TOKEN",
+                 "MASHQ_LOCAL_READS", "MASHQ_LOCAL_WRITES"):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setattr("app.config.ROOT", tmp_path)
     settings = load_settings()
@@ -773,7 +777,18 @@ FACTORISING = [
     ("Factorize:\n$(x-3)(x-4)-x^2$", "$(x-3)(x-4)-x^2$", False),  # not factorised at all
     ("Factorize:\n$x^2-1$", "$(x^2-1)+0$", False),
     ("Factorize:\n$b^4+b^2+2$", "Cannot be factored over the integers", None),
-    ("Simplify:\n$x+x$", "$2x$", None),  # not a factorising question
+    ("Solve:\n$x+x=4$", "$2$", None),  # not a question this check covers
+    # Right product, but a bracket still splits: "factorise" means completely.
+    ("Find the factors of:\n$6a^2+16ab+8b^2$", "$2(3a^2+8ab+4b^2)$", False),
+    ("Find the factors of:\n$6a^2+16ab+8b^2$", "$2(3a+2b)(a+2b)$", True),
+    ("Factorize:\n$3a^3b^3-27a^2b^4+54ab^5$", "$3ab^3(a^2-9ab+18b^2)$", False),
+    ("Factorize:\n$16(p+q)^2-8(p+q)r^2+r^4$", "$(4(p+q)-r^2)^2$", True),
+    ("Factorize:\n$x^2y^2-0.4xy+0.04$", "$(xy-0.2)^2$", True),
+    # Products: the changed values must keep the identity, or the formula answer is wrong.
+    ("Find product of\n$(\\frac{5}{2}b+\\frac{3}{5b})(\\frac{25b^2}{4}+\\frac{9}{25b^2}-1)$",
+     "$\\frac{125b^3}{8}+\\frac{27}{125b^3}$", False),
+    ("Find product of\n$(2x^2+3y^2)(4x^4-6x^2y^2+9y^4)$", "$8x^6+27y^6$", True),
+    ("Find the product\n$57.86 \\times 4.385$", "$253.7$", None),  # numbers only: not judged
 ]
 
 
@@ -836,14 +851,15 @@ def test_the_report_says_why_questions_were_rejected():
     class Writer(FakeProvider):
         def generate_json(self, task, instructions, data, schema, image=None):
             wrote = {0: entry(0, "$y^2+6y-112$", "$(y+14)(y-8)$"),    # right
-                     1: entry(1, "$y^2+9y-91$", "$(y+13)(y-7)$"),     # factors do not multiply back
+                     1: entry(1, "$y^2+9y-90$", "$(y+13)(y-7)$"),     # factors do not multiply back
                      2: entry(2, "Find the roots of $y^2+6y-40$", "$y=4$")}  # changed the wording
             return {"items": [wrote[t["id"]] for t in data["tasks"]]}
 
     report = {}
     made = generate.generate_questions(Writer(), 9, exercises, {"easy": 3}, ["short"], report=report)
-    assert len(made) == 1 and report["asked"] == 3
-    assert any("multiply back" in reason for reason in report["rejected"])
+    assert len(made) == 2 and report["asked"] == 3  # the wrong factors were replaced by SymPy's
+    from app.pipeline import algebra
+    assert all(algebra.restates(q["text"], q["answer"]) is True for q in made)
     assert any("more than the values" in reason for reason in report["rejected"])
 
 
@@ -856,3 +872,132 @@ def test_what_the_service_said_decides_whether_to_retry():
     assert classify("openrouter.ai wants payment for m")["retry"] is False
     assert classify("api.groq.com returned error 401 for m")["kind"] == "key"
     assert classify("something nobody has seen") == {"kind": "other", "retry": False, "wait": 0}
+
+
+def test_layout_leftovers_from_the_page_are_removed_but_maths_is_kept():
+    assert latex.delimit("Factorize:\n$x^4+5x^2+4$ \\\\") == "Factorize:\n$x^4+5x^2+4$"
+    assert latex.delimit("Factorize:\n$y^4-10y^2-24$ $\\qquad$") == "Factorize:\n$y^4-10y^2-24$"
+    assert latex.delimit("Solve $a \\\\ b$ and $x \\quad y$ now") == "Solve $a \\\\ b$ and $x \\quad y$ now"
+
+
+def test_the_local_model_does_only_the_jobs_switched_on(monkeypatch):
+    clean_env(monkeypatch)
+    monkeypatch.setenv("MASHQ_LOCAL_READ_MODEL", "vision:4b")
+    monkeypatch.setenv("MASHQ_LOCAL_READS", "1")
+    reads_only = load_settings().local
+    assert reads_only["read_model"] == "vision:4b" and reads_only["model"] == ""
+    provider = OpenAICompatibleProvider(**reads_only, client=httpx.Client(transport=httpx.MockTransport(
+        lambda r: httpx.Response(200, json={"choices": [{"message": {"content": '{"ok": 1}'}}]}))))
+    assert provider.generate_json("extract", "i", {}, {}, b"img") == {"ok": 1}
+    with pytest.raises(ProviderError, match="not set up to write"):
+        provider.generate_json("vary", "i", {}, {})
+
+
+def test_hybrid_without_a_local_reader_reads_in_the_cloud():
+    provider = make_provider(settings_with(provider="hybrid", api_key="g", backups=(BACKUP,), local=None))
+    assert [getattr(p, "name", "gemini") for p in provider.providers] == ["backup.example", "gemini"]
+
+
+def test_display_style_and_big_brackets_do_not_stop_the_factor_check():
+    from app.pipeline import algebra
+    text = "Factorize the following:\n$x^2+4x^2y+5x^2y^2z$"
+    assert algebra.restates(text, r"$\displaystyle x^2\bigl(1+4y+5yz\bigr)$") is False
+    assert algebra.restates(text, r"$\displaystyle x^2\bigl(1+4y+5y^2z\bigr)$") is True
+
+
+def test_a_thin_space_before_a_letter_does_not_hide_the_maths():
+    from app.pipeline import algebra
+    text = "Factorize:\n$a(x-y)-a^2b(x-y)+a^2b^2(x-y)$"
+    assert algebra.restates(text, r"$(x-y)\,a\,(1-ab+ab^2)$") is True
+
+
+def test_old_factorisation_statuses_are_corrected_without_a_model():
+    from app.pipeline import verify
+    def q(text, answer, status, note=""):
+        return {"text": text, "answer": answer, "check_status": status, "check_note": note}
+    rows = [q("Factorize:\n$y^2+8y-112$", "$(y+14)(y-8)$", "verified"),      # wrong, was verified
+            q("Factorize:\n$y^2+6y-112$", "$(y+14)(y-8)$", "manual"),         # right, was manual
+            q("Factorize:\n$y^2+6y-112$", "$(y+14)(y-8)$", "verified"),       # already right
+            q("Factorize:\n$y^2+8y-112$", "$(y+14)(y-8)$", "unchecked"),      # left to the model pass
+            q("Solve:\n$x+x=4$", "$2$", "manual")]                              # not covered
+    fixes = verify.algebra_corrections(rows)
+    assert [(f[0]["answer"], f[1]) for f in fixes] == [("$(y+14)(y-8)$", "mismatch"), ("$(y+14)(y-8)$", "verified")]
+
+
+def test_a_faulty_solver_check_does_not_make_an_agreed_answer_look_wrong():
+    from app.models.schemas import MathCheck, Solution
+    question = {"type": "short", "text": "Simplify\n$\\sqrt[4]{16x^{-8}z^4}$", "answer": "$2x^{-2}z$",
+                "answer_values": ["2*x**(-2)*z"], "needs_figure": 0, "options": [], "pairs": [], "correct_option": None}
+    solver = Solution(answer="2x^{-2}z", answer_values=["2*x**(-2)*z"], solvable=True,
+                      check=MathCheck(kind="evaluate", expression="2*z/(2^2)", variable=""))
+    status, note = verify._judge(question, solver)
+    assert status == "manual" and "yourself" in note
+
+
+def test_doubled_backslashes_are_repaired_and_lost_ones_are_caught():
+    from app.pipeline import latex
+    assert latex.delimit("$\\\\log_a \\\\frac{75}{8}$") == "$\\log_a \\frac{75}{8}$"
+    assert latex.broken_maths("$log_aleft(\\frac{(x-2)^{3/4},(x+2)^{1/3}}{,}\\right)$")
+    assert not latex.broken_maths("$\\log_a \\left(\\frac{5}{2}\\right)$")
+    assert not latex.broken_maths("$\\\\log_a 5$")  # repaired, so fine
+
+
+def test_an_answer_with_a_question_mark_left_in_is_rejected():
+    book = {"ref": "1(i)", "instruction": "Factorize:", "item": "$(x+1)(x+2)(x+3)(x+4)-36$",
+            "topic": "E", "page": 1, "difficulty": "medium"}
+    variant = generate.Variant(id=0, type="short", item="$(x+1)(x+2)(x+3)(x+4)-48$",
+                               answer="$(x^2+5x+5)^2-?$, which factors as $(x^2+5x+5-\\sqrt{?})(\\ldots)$",
+                               solution_steps=["x"])
+    assert "unfinished" in generate._reject_reason(variant, book, ["short"])
+
+
+def test_a_variant_that_no_longer_factorises_is_rejected_but_a_book_one_that_does_not_is_kept():
+    from app.pipeline import algebra
+    assert algebra.factorable("Factorize:\n$(x+3)(x+4)(x+5)(x+6)+36$") is False
+    assert algebra.factorable("Factorize:\n$(x-3)(x-4)(x+3)(x+4)-3x^2$") is True
+    assert algebra.factorable("Factorize:\n$6x+18y$") is True  # a common factor is enough
+    assert algebra.factorable("Solve:\n$x+1=2$") is None
+    book = {"ref": "1(i)", "instruction": "Factorize:", "item": "$(x-3)(x-4)(x+3)(x+4)-3x^2$",
+            "topic": "E", "page": 1, "difficulty": "medium"}
+
+    class Writer(FakeProvider):
+        def generate_json(self, task, instructions, data, schema, image=None):
+            bad = {"id": 0, "type": "short", "item": "$(x-2)(x-5)(x+2)(x+5)-1x^2$",
+                   "answer": "$(x^2+5x+5)(x^2+5x+7)$", "solution_steps": ["x"]}
+            return {"items": [bad for _ in data["tasks"]]}
+    report = {}
+    with pytest.raises(ProviderError):
+        generate.generate_questions(Writer(), 9, [book], {"medium": 1}, ["short"], report=report)
+    assert any("whole numbers" in reason for reason in report["rejected"])
+
+
+def test_a_blank_answer_is_rejected():
+    book = {"ref": "1(i)", "instruction": "Factorize:", "item": "$x^2+5x+6$", "topic": "E", "page": 1,
+            "difficulty": "easy"}
+    variant = generate.Variant(id=0, type="short", item="$x^2+5x+6$", answer="_____", solution_steps=[])
+    assert generate._reject_reason(variant, book, ["short"]) == "came with a blank answer"
+
+
+def test_a_factorisation_the_writer_could_not_do_is_worked_out_by_sympy():
+    from app.pipeline import algebra
+    text = "Factorize the following:\n$(x^2+5x+6)(x^2+5x+4)-3$"
+    answer = algebra.computed_answer(text)
+    assert algebra.restates(text, answer) is True
+    assert algebra.computed_answer("Factorize:\n$x^2+1$") is None
+    book = {"ref": "1(i)", "instruction": "Factorize the following:", "item": "$(x^2+5x+6)(x^2+5x+4)-2$",
+            "topic": "E", "page": 1, "difficulty": "medium"}
+
+    class Writer(FakeProvider):
+        def generate_json(self, task, instructions, data, schema, image=None):
+            lost = {"id": 0, "type": "short", "item": "$(x^2+5x+6)(x^2+5x+4)-3$",
+                    "answer": "$(x^2+5x+5)^2-...$", "solution_steps": ["x"]}
+            return {"items": [lost for _ in data["tasks"]]}
+    made = generate.generate_questions(Writer(), 9, [book], {"medium": 1}, ["short"])
+    assert len(made) == 1 and algebra.restates(made[0]["text"], made[0]["answer"]) is True
+
+
+def test_a_lone_variable_factor_has_no_brackets():
+    from app.pipeline import algebra
+    text = "Factorize:\n$(x^2-4x+1)(x^2-4x+2)-2$"
+    answer = algebra.computed_answer(text)
+    assert "(x)" not in answer and algebra.restates(text, answer) is True

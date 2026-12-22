@@ -14,6 +14,14 @@ MAX_QUESTIONS = 40
 BIG_SHEET = 25
 MAX_SHEETS = 5
 
+# Readers that make mistakes without saying so: pages they read carry a warning.
+WEAK_READERS = ("flash-lite", "gemma", "on this computer")
+
+
+def is_weak_reader(read_by: str) -> bool:
+    return any(name in read_by for name in WEAK_READERS)
+
+
 _local_cache: dict = {"at": 0.0, "value": None}
 
 
@@ -23,7 +31,7 @@ def local_state(settings) -> dict | None:
         return None
     if time.monotonic() - _local_cache["at"] < 15 and _local_cache["value"]:
         return _local_cache["value"]
-    model = settings.local["read_model"]
+    model = settings.local["read_model"] or settings.local["model"]
     parts = urlsplit(settings.local["base_url"])
     try:
         reply = httpx.get(f"{parts.scheme}://{parts.netloc}/api/tags", timeout=2)
@@ -39,7 +47,7 @@ def local_state(settings) -> dict | None:
 
 
 def readers_first_local(settings) -> bool:
-    return bool(settings.local) and settings.provider in ("local", "hybrid")
+    return bool(settings.local and settings.local["read_model"]) and settings.provider in ("local", "hybrid")
 
 
 def parallel_pages(settings) -> int:
@@ -99,12 +107,11 @@ def setup(settings) -> dict:
         check.append(f"{settings.nvidia['check_model'] or settings.nvidia['model']} (NVIDIA)")
     if local:
         me = f"{local['model']} on this computer"
-        if readers_first_local(settings):
-            read = [me] + read
-        else:
-            read.append(me)
-        write.append(me)
-        check.append(me)
+        if settings.local["read_model"]:
+            read = [me] + read if readers_first_local(settings) else read + [me]
+        if settings.local["model"]:
+            write.append(me)
+            check.append(me)
     problems = []
     if settings.provider != "fake":
         if not read:

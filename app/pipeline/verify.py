@@ -82,9 +82,9 @@ def _as_sent(question: dict, number: int) -> dict:
 def _judge(question: dict, solution: Solution) -> tuple[str, str]:
     factored = algebra.restates(question["text"], question["answer"])  # no model needed
     if factored is False:
-        return "mismatch", "The factors do not multiply back to the expression in the question."
+        return "mismatch", "SymPy shows the answer is not equal to the expression in the question (or a factor can be factorised further)."
     if factored:
-        return "verified", "The factors multiply back to the expression (checked with SymPy)."
+        return "verified", "The answer equals the expression in the question (checked with SymPy)."
     if question["type"] == "mcq" and safe_math.all_different(
             [to_expression(o) for o in question["options"]]) is False:
         return "mismatch", "Two of the options are equal, so there may be two right answers."
@@ -101,6 +101,10 @@ def _judge(question: dict, solution: Solution) -> tuple[str, str]:
     theirs = solution.answer or ", ".join(solution.answer_values)
     if agrees is False:
         return "mismatch", f"The second solver disagrees. It answered: {theirs or 'no single option'}"
+    if proven is False and agrees:
+        # The solver's own formalisation may be what is wrong, so do not call the answer wrong.
+        return "manual", ("The second solver agrees, but the automatic SymPy check, which that solver wrote, "
+                          f"does not ({solution.check.expression}). Check this one yourself.")
     if proven is False:
         return "mismatch", f"SymPy disagrees with the answer, using: {solution.check.expression}"
     if agrees or proven:
@@ -147,3 +151,28 @@ def verify_question(provider: Provider, question: dict) -> tuple[str, str]:
     if result is None:
         raise ProviderError("The checking reply skipped this question. Try again.")
     return result
+
+
+def algebra_corrections(questions: list[dict]) -> list[tuple[dict, str, str]]:
+    """Factorising questions whose stored status disagrees with the SymPy check (no model needed).
+
+    This fixes worksheets made before the check existed: a wrong answer never stays 'verified'.
+    """
+    fixes = []
+    for question in questions:
+        if question["check_status"] == "unchecked" or "Edited by you" in (question.get("check_note") or ""):
+            continue
+        status, note = _judge_factors(question)
+        if status and status != question["check_status"]:
+            fixes.append((question, status, note))
+    return fixes
+
+
+def _judge_factors(question: dict) -> tuple[str | None, str]:
+    factored = algebra.restates(question["text"], question["answer"])
+    if factored is None:
+        return None, ""
+    if factored is False:
+        return "mismatch", ("SymPy shows the answer is not equal to the expression in the question "
+                            "(or a factor can be factorised further).")
+    return "verified", "The answer equals the expression in the question (checked with SymPy)."

@@ -39,8 +39,10 @@ class OpenAICompatibleProvider:
         if image and not self.read_model:
             # A weak reader invents numbers without saying so, so reading is opt-in.
             raise NotSupported(f"{self.name} is not set up to read pages")
-        content = [{"type": "text", "text": build_prompt(instructions, data, schema)}]
         model = self.check_model if task == "solve" else self.model
+        if not image and not model:
+            raise NotSupported(f"{self.name} is not set up to write or check")
+        content = [{"type": "text", "text": build_prompt(instructions, data, schema)}]
         if image:
             model = self.read_model
             url = "data:image/jpeg;base64," + base64.b64encode(image).decode()

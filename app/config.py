@@ -10,7 +10,7 @@ from .providers.pool import DEFAULT_POOLS as POOLS
 # read: the strongest reader tested. write: the quickest. check: stronger than the writer,
 # so the second opinion is more independent.
 MODEL_ORDERS = {
-    "read": "gemini-3.6-flash,gemini-3.8-flash,gemini-3.5-flash-lite",
+    "read": "gemini-3.6-flash,gemini-3.8-flash",  # the lite model misread letters (t as f)
     "write": "gemini-3.5-flash-lite,gemini-3.6-flash,gemini-3.8-flash",
     "check": "gemini-3.6-flash,gemini-3.8-flash,gemini-3.5-flash-lite",
 }
@@ -107,14 +107,24 @@ def _nvidia() -> dict | None:
     return found
 
 
+def _flag(name: str) -> bool:
+    return os.environ.get(name, "").strip().lower() in ("1", "true", "yes", "on")
+
+
 def _local() -> dict | None:
-    """A model run by Ollama or any local server with an OpenAI-style API."""
-    read_model = os.environ.get("MASHQ_LOCAL_READ_MODEL", "")
-    if not read_model:
+    """A model run by Ollama or any local server with an OpenAI-style API.
+
+    It is used only for the jobs switched on: MASHQ_LOCAL_READS and MASHQ_LOCAL_WRITES. A 4B model
+    on a laptop missed whole exercises when reading pages and took 4 to 7 minutes a page, so
+    both are off by default.
+    """
+    model = os.environ.get("MASHQ_LOCAL_READ_MODEL", "")
+    reads, writes = _flag("MASHQ_LOCAL_READS"), _flag("MASHQ_LOCAL_WRITES")
+    if not model or not (reads or writes):
         return None
     return {"base_url": os.environ.get("MASHQ_LOCAL_URL") or "http://localhost:11434/v1",
-            "api_key": "local", "read_model": read_model,
-            "model": os.environ.get("MASHQ_LOCAL_MODEL") or read_model,  # a vision model also writes
+            "api_key": "local", "read_model": model if reads else "",
+            "model": (os.environ.get("MASHQ_LOCAL_MODEL") or model) if writes else "",
             "deadline": float(os.environ.get("MASHQ_LOCAL_TIMEOUT") or 900), "max_waits": 0}
 
 

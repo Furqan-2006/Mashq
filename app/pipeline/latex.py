@@ -32,7 +32,30 @@ def _wrap_line(line: str) -> str:
     return "".join(out) + line[position:]
 
 
+def tidy(text: str) -> str:
+    """Remove layout leftovers the models copy from a page: a line break, \\qquad, spacing-only maths."""
+    parts = MATH.split(text)  # even positions are outside maths, odd ones are maths
+    for i, part in enumerate(parts):
+        if i % 2 == 0:
+            parts[i] = re.sub(r"\\\\|\\q?quad\b", " ", part)
+        elif re.fullmatch(r"\$+\s*(?:\\q?quad\s*)*\$+", part):
+            parts[i] = " "
+        else:  # a model that escaped the backslash twice: \\log_a becomes \log_a
+            parts[i] = re.sub(r"\\\\(?=[A-Za-z])", r"\\", part)
+    text = "".join(parts)
+    return "\n".join(re.sub(r"[ \t]{2,}", " ", line).rstrip() for line in text.split("\n"))
+
+
+BROKEN = re.compile(r"(?<![\\A-Za-z])(?:left|right)\s*[(\[|]|(?<![\\A-Za-z])frac\{|(?<![\\A-Za-z])log_|\{,\}")
+
+
+def broken_maths(text: str) -> bool:
+    """Maths whose backslashes were lost (log_aleft(\\frac...): it cannot be shown, so ask again."""
+    return any(BROKEN.search(part) for part in MATH.split(tidy(text))[1::2])
+
+
 def delimit(text: str) -> str:
+    text = tidy(text)
     if len(re.findall(r"(?<!\\)\$", text)) % 2:  # a $ was left unclosed
         text = re.sub(r"(?<!\\)\$([^$,;]*)(?=[,;][^$]*$)", r"$\1$", text)
         if len(re.findall(r"(?<!\\)\$", text)) % 2:
@@ -58,7 +81,9 @@ def to_expression(text: str) -> str:
     Anything it does not understand is left in place, and the whitelist parser rejects it.
     """
     text = text.replace("$", "").strip()
-    text = re.sub(r"\\(left|right|,|;|!|quad)(?![a-z])", "", text)
+    text = re.sub(r"\\[,;:!]", "", text)  # thin spaces, even when a letter follows
+    text = re.sub(r"\\(left|right|quad|displaystyle|textstyle)(?![a-z])", "", text)
+    text = re.sub(r"\\[Bb]ig{1,2}[lr]?(?![a-z])", "", text)  # \bigl( \Bigr) are only bigger brackets
     text = re.sub(r"\\[dt]frac", r"\\frac", text)
     for _ in range(6):  # innermost braces first
         text = re.sub(r"\\sqrt\{([^{}]*)\}", r" sqrt(\1)", text)

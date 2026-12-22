@@ -36,6 +36,7 @@ def _page_out(page: dict) -> dict:
     return {"id": page["id"], "source_id": page["source_id"], "number": page["number"],
             "status": page["status"], "error": page["error"],
             "read_by": data.get("read_by", ""), "seconds": data.get("seconds"),
+            "weak_reader": status.is_weak_reader(data.get("read_by", "")),
             "topics": data.get("topics", []), "unreadable": data.get("unreadable", [])}
 
 
@@ -382,6 +383,8 @@ def fill_missing(request: Request, worksheet_id: int):
     report: dict = {}
     records = generate.generate_questions(state.provider, sheet["grade"], exercises, missing,
                                           sheet["requested"]["types"], avoid=[q["text"] for q in existing],
+                                          earlier=[q for w in _set_members(state.db, sheet) if w["id"] != worksheet_id
+                                                   for q in _questions(state.db, w["id"])],
                                           report=report)
     for record in records:
         state.db.insert("questions", worksheet_id=worksheet_id, **record)
@@ -411,6 +414,9 @@ def verify_worksheet(request: Request, worksheet_id: int):
     """Check all unchecked questions with a single model request."""
     state = _state(request)
     _worksheet(state.db, worksheet_id)
+    # Factorisations are re-judged by SymPy every time, so an old wrong "verified" cannot stay.
+    for question, status, note in verify.algebra_corrections(_questions(state.db, worksheet_id)):
+        state.db.update("questions", question["id"], check_status=status, check_note=note[:600])
     pending = [q for q in _questions(state.db, worksheet_id) if q["check_status"] == "unchecked"]
     if pending:
         for question, result in zip(pending, verify.verify_questions(state.provider, pending)):

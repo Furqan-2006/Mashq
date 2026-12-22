@@ -225,6 +225,7 @@ $("extract").addEventListener("click", () => run(async () => {
 function drawTopics() {
   $("topics").replaceChildren(...state.pages.map((page) => {
     const card = el("div", { className: "card" }, el("strong", { textContent: `${page.filename}, page ${page.number}` }));
+    if (page.weak_reader) card.append(el("p", { className: "tag mismatch", textContent: "Read by a small model: it can miss exercises or misread letters and numbers. Check every formula against the page image." }));
     if (page.read_by) card.append(el("p", { className: "hint", textContent: `Read by ${page.read_by}${page.seconds != null ? ` in ${page.seconds} s` : ""}. Check it against the page image.` }));
     card.append(el("details", {}, el("summary", { textContent: "Show page image" }),
       el("img", { src: `api/pages/${page.id}/image`, loading: "lazy", alt: "Page" })));

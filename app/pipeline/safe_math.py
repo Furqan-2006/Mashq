@@ -107,6 +107,23 @@ def _same_set(left: list, right: list) -> bool:
             and all(any(_same(a, b) for a in left) for b in right))
 
 
+def _irreducible(expression) -> bool | None:
+    """True if every factor of a product cannot be factorised further over the rationals."""
+    import sympy as sp
+
+    symbols = sorted(expression.free_symbols, key=str)
+    for part in sp.Mul.make_args(sp.nsimplify(expression, rational=True)):
+        base = part.as_base_exp()[0]
+        if base.is_number:
+            continue
+        if not symbols or not base.is_polynomial(*symbols):
+            return None  # fractions and the like: not judged
+        factors = sp.factor_list(base)[1]
+        if len(factors) != 1 or factors[0][1] != 1:
+            return False
+    return True
+
+
 def _run(job: dict) -> bool | None:
     import sympy as sp
 
@@ -115,6 +132,20 @@ def _run(job: dict) -> bool | None:
         return not any(_same(a, b) for i, a in enumerate(values) for b in values[:i])
     if job["kind"] == "compare":
         return _same_set(values, [_build(parse_tree(v)) for v in job["others"]])
+    if job["kind"] == "factor_tex":
+        constant, factors = sp.factor_list(sp.nsimplify(values[0], rational=True))
+        if abs(constant) == 1 and sum(m for _, m in factors) < 2:
+            return None
+        parts = [] if constant == 1 else ["-" if constant == -1 else sp.latex(constant)]
+        for base, power in factors:
+            tex = sp.latex(base) if base.is_Symbol else f"({sp.latex(base)})"
+            parts.append(tex if power == 1 else f"{tex}^{{{power}}}")
+        return "".join(parts)
+    if job["kind"] == "factorable":
+        constant, factors = sp.factor_list(sp.nsimplify(values[0], rational=True))
+        return abs(constant) != 1 or sum(m for _, m in factors) >= 2
+    if job["kind"] == "irreducible":
+        return _irreducible(values[0])
     if job["kind"] == "evaluate":
         return len(values) == 1 and _same(_build(parse_tree(job["expression"])), values[0])
     sides = job["expression"].split("=")
@@ -135,7 +166,7 @@ def _run(job: dict) -> bool | None:
     return _same_set(values, roots) or bool(real) and _same_set(values, real)
 
 
-def _call(job: dict) -> bool | None:
+def _call(job: dict) -> bool | str | None:
     """Run one job in a limited child process. None means it could not be decided."""
     try:
         for text in [*job["values"], *job.get("others", [])]:
@@ -151,6 +182,21 @@ def values_match(first: list[str], second: list[str]) -> bool | None:
     if not first or not second:
         return None
     return _call({"kind": "compare", "values": first, "others": second})
+
+
+def fully_factored(expression: str) -> bool | None:
+    """False if some factor of the product can still be factorised. None if it cannot be judged."""
+    return _call({"kind": "irreducible", "values": [expression]})
+
+
+def factor_latex(expression: str) -> str | None:
+    """The complete factorisation over whole numbers as LaTeX, or None if there is none."""
+    return _call({"kind": "factor_tex", "values": [expression]})
+
+
+def factorable(expression: str) -> bool | None:
+    """True if the expression splits into whole-number factors (or has a common factor)."""
+    return _call({"kind": "factorable", "values": [expression]})
 
 
 def all_different(values: list[str]) -> bool | None:
@@ -180,7 +226,7 @@ def _child() -> None:
         result = _run(json.load(sys.stdin))
     except Exception:
         result = None
-    print(json.dumps({"result": None if result is None else bool(result)}))
+    print(json.dumps({"result": result if result is None or isinstance(result, str) else bool(result)}))
 
 
 if __name__ == "__main__":
