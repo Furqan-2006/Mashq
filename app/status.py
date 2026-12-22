@@ -82,11 +82,28 @@ def plan_reading(db, settings, pages: int) -> dict:
             "fit": min(fit, MAX_PAGES_PER_READ), "message": message}
 
 
+CHROME_PROBLEM = "Google Chrome was not found, so PDFs cannot be made. Install Google Chrome (the worksheet page still works)."
+
+
+def has_chrome() -> bool:
+    """Google Chrome or Chromium, which makes the PDFs. Playwright's own copy counts too."""
+    import shutil
+    names = ("google-chrome", "google-chrome-stable", "chrome", "chromium", "chromium-browser")
+    if any(shutil.which(n) for n in names):
+        return True
+    from pathlib import Path
+    for known in ("/Applications/Google Chrome.app", "C:/Program Files/Google/Chrome/Application/chrome.exe"):
+        if Path(known).exists():
+            return True
+    return any(Path.home().glob(".cache/ms-playwright/chromium-*"))
+
+
 def setup(settings) -> dict:
     """Who reads, writes and checks, in the order they are tried, and what is wrong."""
     if settings.provider == "fake":
         demo = ["demo (made-up content, no model is called)"]
-        return {"provider": "fake", "readers": demo, "writers": demo, "checkers": demo, "local": None, "problems": []}
+        return {"provider": "fake", "readers": demo, "writers": demo, "checkers": demo, "local": None,
+                "problems": [] if has_chrome() else [CHROME_PROBLEM]}
     local = local_state(settings)
     cloud_read, cloud_write = [], []
     for b in settings.backups:
@@ -112,7 +129,7 @@ def setup(settings) -> dict:
         if settings.local["model"]:
             write.append(me)
             check.append(me)
-    problems = []
+    problems = [] if has_chrome() else [CHROME_PROBLEM]
     if settings.provider != "fake":
         if not read:
             problems.append("No model can read pages. Set up the model on this computer, or add an OpenRouter or Gemini key to .env.")

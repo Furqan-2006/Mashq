@@ -238,3 +238,10 @@ def test_filling_a_set_sheet_does_not_repeat_the_other_sheets(client, png, monke
     monkeypatch.setattr(generate, "generate_questions", spy)
     client.post(f"/api/worksheets/{second['id']}/fill")
     assert {q["text"] for q in seen["earlier"]} == {q["text"] for q in first["questions"]}
+
+
+def test_a_missing_chrome_is_reported_on_the_status_page(client, monkeypatch):
+    from app import status
+    monkeypatch.setattr(status, "has_chrome", lambda: False)
+    problems = client.get("/api/status").json()["problems"]
+    assert any("Chrome" in p for p in problems)
