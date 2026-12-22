@@ -14,6 +14,14 @@ MAX_QUESTIONS = 40
 BIG_SHEET = 25
 MAX_SHEETS = 5
 
+# Readers that make mistakes without saying so: pages they read carry a warning.
+WEAK_READERS = ("flash-lite", "gemma", "on this computer")
+
+
+def is_weak_reader(read_by: str) -> bool:
+    return any(name in read_by for name in WEAK_READERS)
+
+
 _local_cache: dict = {"at": 0.0, "value": None}
 
 
@@ -23,7 +31,7 @@ def local_state(settings) -> dict | None:
         return None
     if time.monotonic() - _local_cache["at"] < 15 and _local_cache["value"]:
         return _local_cache["value"]
-    model = settings.local["read_model"]
+    model = settings.local["read_model"] or settings.local["model"]
     parts = urlsplit(settings.local["base_url"])
     try:
         reply = httpx.get(f"{parts.scheme}://{parts.netloc}/api/tags", timeout=2)
@@ -39,7 +47,7 @@ def local_state(settings) -> dict | None:
 
 
 def readers_first_local(settings) -> bool:
-    return bool(settings.local) and settings.provider in ("local", "hybrid")
+    return bool(settings.local and settings.local["read_model"]) and settings.provider in ("local", "hybrid")
 
 
 def parallel_pages(settings) -> int:
@@ -74,11 +82,28 @@ def plan_reading(db, settings, pages: int) -> dict:
             "fit": min(fit, MAX_PAGES_PER_READ), "message": message}
 
 
+CHROME_PROBLEM = "Google Chrome was not found, so PDFs cannot be made. Install Google Chrome (the worksheet page still works)."
+
+
+def has_chrome() -> bool:
+    """Google Chrome or Chromium, which makes the PDFs. Playwright's own copy counts too."""
+    import shutil
+    names = ("google-chrome", "google-chrome-stable", "chrome", "chromium", "chromium-browser")
+    if any(shutil.which(n) for n in names):
+        return True
+    from pathlib import Path
+    for known in ("/Applications/Google Chrome.app", "C:/Program Files/Google/Chrome/Application/chrome.exe"):
+        if Path(known).exists():
+            return True
+    return any(Path.home().glob(".cache/ms-playwright/chromium-*"))
+
+
 def setup(settings) -> dict:
     """Who reads, writes and checks, in the order they are tried, and what is wrong."""
     if settings.provider == "fake":
         demo = ["demo (made-up content, no model is called)"]
-        return {"provider": "fake", "readers": demo, "writers": demo, "checkers": demo, "local": None, "problems": []}
+        return {"provider": "fake", "readers": demo, "writers": demo, "checkers": demo, "local": None,
+                "problems": [] if has_chrome() else [CHROME_PROBLEM]}
     local = local_state(settings)
     cloud_read, cloud_write = [], []
     for b in settings.backups:
@@ -99,13 +124,12 @@ def setup(settings) -> dict:
         check.append(f"{settings.nvidia['check_model'] or settings.nvidia['model']} (NVIDIA)")
     if local:
         me = f"{local['model']} on this computer"
-        if readers_first_local(settings):
-            read = [me] + read
-        else:
-            read.append(me)
-        write.append(me)
-        check.append(me)
-    problems = []
+        if settings.local["read_model"]:
+            read = [me] + read if readers_first_local(settings) else read + [me]
+        if settings.local["model"]:
+            write.append(me)
+            check.append(me)
+    problems = [] if has_chrome() else [CHROME_PROBLEM]
     if settings.provider != "fake":
         if not read:
             problems.append("No model can read pages. Set up the model on this computer, or add an OpenRouter or Gemini key to .env.")

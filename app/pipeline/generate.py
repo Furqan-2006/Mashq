@@ -15,7 +15,8 @@ from ..profiles import DIFFICULTY, profile_for
 from ..providers import Provider, ProviderError, ask_in_parts
 from . import algebra
 from .exercises import parse_exercises
-from .latex import delimit_question
+from . import latex
+from .latex import delimit, delimit_question
 
 LEVELS = ("easy", "medium", "hard")
 MARKS = {"mcq": 1, "fill_blank": 1, "matching": 3, "short": 2, "word_problem": 3, "long": 5, "proof": 5}
@@ -66,6 +67,7 @@ def _shape(item: str) -> str:
     text = re.sub(r"[\s$*.,:;]+", "", text).lower()
     text = re.sub(r"\d+", "#", text)
     text = re.sub(r"([\^_])\{(#|[a-z])\}", r"\1\2", text)  # x^{2} is x^2
+    text = re.sub(r"(?<![#a-z\\^_])([a-z]+)", r"#\1", text)  # x is 1x, so giving it a coefficient is a value change
     text = re.sub(r"(^|[({\[=*/^<>])[+-]", r"\1", text)  # a sign in front of a number is part of the value
     return text.replace("+", "\u00b1").replace("-", "\u00b1")
 
@@ -223,6 +225,13 @@ def _reject_reason(variant: Variant, source: dict, types: list[str]) -> str | No
             return "did not say which option is right"
     elif not (variant.answer or variant.solution_steps):
         return "came without an answer"
+    if variant.type != "mcq" and not re.search(r"[A-Za-z0-9]", variant.answer.replace("_", "")) \
+            and not re.search(r"[A-Za-z0-9]", " ".join(variant.solution_steps)):
+        return "came with a blank answer"
+    if any("?" in part for t in (variant.answer, *variant.solution_steps) for part in latex.MATH.split(t)[1::2]):
+        return "had an unfinished answer (a ? left in the maths)"
+    if any(latex.broken_maths(t) for t in (variant.item, variant.answer, *variant.solution_steps)):
+        return "had maths that could not be shown (broken symbols)"
     return None
 
 
@@ -314,13 +323,27 @@ def generate_questions(provider: Provider, grade: int, exercises: list[dict], co
             if reason:
                 reject(reason)
                 continue
-            candidates.append((variant.id, _record(variant, source, allowed_types(source, types))))
+            candidates.append((variant.id, _record(variant, source, allowed_types(source, types)), source))
         # A factorisation that does not multiply back is the writer's mistake: reject it, so it is asked again.
         with ThreadPoolExecutor(4) as pool:  # each check runs SymPy in its own process
-            sound = list(pool.map(lambda c: algebra.restates(c[1]["text"], c[1]["answer"]) is not False, candidates))
-        for (task, record), ok in zip(candidates, sound):
+            judged = list(pool.map(lambda c: algebra.restates(c[1]["text"], c[1]["answer"]), candidates))
+            # New values often leave a quartic that does not factorise; the book's own always does.
+            workable = list(pool.map(lambda c: not (algebra.factorable(f"{c[2]['instruction']}\n{c[2]['item']}")
+                                                    and algebra.factorable(c[1]["text"]) is False), candidates))
+        for (task, record, _), verdict, can in zip(candidates, judged, workable):
+            if not can:
+                reject("did not factorise with whole numbers after the values were changed")
+                continue
+            ok = verdict is not False
+            if record["type"] != "mcq" and verdict is not True:
+                # The writer could not factorise it, but SymPy can: the answer is worked out, not guessed.
+                computed = algebra.computed_answer(record["text"])
+                if computed:
+                    record["answer"], record["answer_values"] = delimit(computed), []
+                    record["solution_steps"] = [delimit(f"Factorise completely: {computed}")]
+                    ok = True
             if not ok:
-                reject("were factorisations that did not multiply back to the question")
+                reject("had a wrong answer that SymPy caught (a factorisation that did not multiply back or was not complete, or a product that was not equal)")
                 continue
             if task not in pending or plain(record["text"]) in seen:
                 reject("repeated a question already on the sheet")

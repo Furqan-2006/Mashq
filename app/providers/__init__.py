@@ -26,8 +26,8 @@ def make_provider(settings) -> Provider:
                                            max_waits=0 if settings.api_key or backups else 2)]
     # Local models are slow here but never rate limited, so they come last, unless chosen first.
     local = [OpenAICompatibleProvider(**settings.local)] if settings.local else []
-    if settings.provider in ("local", "hybrid") and not local:
-        raise ValueError(f"MASHQ_PROVIDER={settings.provider} needs MASHQ_LOCAL_READ_MODEL")
+    if settings.provider == "local" and not local:
+        raise ValueError("MASHQ_PROVIDER=local needs MASHQ_LOCAL_READ_MODEL and MASHQ_LOCAL_READS=1 or MASHQ_LOCAL_WRITES=1")
     others = nvidia + backups + local
     gemini = [GeminiProvider(settings.api_key, settings.models, rounds=1 if others else 2)]
     if others and not settings.api_key:
@@ -35,12 +35,13 @@ def make_provider(settings) -> Provider:
     def chain(order):
         return order[0] if len(order) == 1 else ChainProvider(order)
 
-    if settings.provider == "hybrid":
+    if settings.provider == "hybrid" and settings.local and settings.local["read_model"]:
         # Pages are read on this computer; writing and checking use the cloud, which is quicker.
         # Each side falls back to the other if its own providers fail.
         cloud = backups + gemini + nvidia
         return SplitProvider(chain(local + cloud), chain(cloud + local))
     order = {"nvidia": nvidia + gemini + backups + local, "gemini": gemini + nvidia + backups + local,
              "backup": backups + gemini + nvidia + local,
-             "local": local + backups + nvidia + gemini}[settings.provider]
+             "local": local + backups + nvidia + gemini,
+             "hybrid": backups + gemini + nvidia + local}[settings.provider]  # without a local reader: all cloud
     return chain(order)

@@ -86,15 +86,22 @@ def _as_sent(question: dict, number: int) -> dict:
     return data
 
 
+TWO_RIGHT = "Two of the options are equal, so there may be two right answers."
+
+
+def _options_clash(question: dict) -> bool:
+    return question.get("type") == "mcq" and safe_math.all_different(
+        [to_expression(o) for o in question["options"]]) is False
+
+
 def _judge(question: dict, solution: Solution) -> tuple[str, str]:
+    if _options_clash(question):  # before anything can call it verified
+        return "mismatch", TWO_RIGHT
     factored = algebra.restates(question["text"], question["answer"])  # no model needed
     if factored is False:
-        return "mismatch", "The factors do not multiply back to the expression in the question."
+        return "mismatch", "SymPy shows the answer is not equal to the expression in the question (or a factor can be factorised further)."
     if factored:
-        return "verified", "The factors multiply back to the expression (checked with SymPy)."
-    if question["type"] == "mcq" and safe_math.all_different(
-            [to_expression(o) for o in question["options"]]) is False:
-        return "mismatch", "Two of the options are equal, so there may be two right answers."
+        return "verified", "The answer equals the expression in the question (checked with SymPy)."
     if not solution.solvable:
         return "manual", "The second solver could not solve this as written."
 
@@ -108,6 +115,10 @@ def _judge(question: dict, solution: Solution) -> tuple[str, str]:
     theirs = solution.answer or ", ".join(solution.answer_values)
     if agrees is False:
         return "mismatch", f"The second solver disagrees. It answered: {theirs or 'no single option'}"
+    if proven is False and agrees:
+        # The solver's own formalisation may be what is wrong, so do not call the answer wrong.
+        return "manual", ("The second solver agrees, but the automatic SymPy check, which that solver wrote, "
+                          f"does not ({solution.check.expression}). Check this one yourself.")
     if proven is False:
         return "mismatch", f"SymPy disagrees with the answer, using: {solution.check.expression}"
     if agrees or proven:
@@ -154,3 +165,28 @@ def verify_question(provider: Provider, question: dict) -> tuple[str, str]:
     if result is None:
         raise ProviderError("The checking reply skipped this question. Try again.")
     return result
+
+
+def algebra_corrections(questions: list[dict]) -> list[tuple[dict, str, str]]:
+    """Factorising questions whose stored status disagrees with the SymPy check (no model needed).
+
+    This fixes worksheets made before the check existed: a wrong answer never stays 'verified'.
+    """
+    judged = [q for q in questions
+              if q["check_status"] != "unchecked" and "Edited by you" not in (q.get("check_note") or "")]
+    with ThreadPoolExecutor(4) as pool:  # each check is its own SymPy process
+        results = list(pool.map(_judge_factors, judged))
+    return [(q, status, note) for q, (status, note) in zip(judged, results)
+            if status and status != q["check_status"]]
+
+
+def _judge_factors(question: dict) -> tuple[str | None, str]:
+    factored = algebra.restates(question["text"], question["answer"])
+    if factored is None:
+        return None, ""
+    if _options_clash(question):
+        return "mismatch", TWO_RIGHT
+    if factored is False:
+        return "mismatch", ("SymPy shows the answer is not equal to the expression in the question "
+                            "(or a factor can be factorised further).")
+    return "verified", "The answer equals the expression in the question (checked with SymPy)."

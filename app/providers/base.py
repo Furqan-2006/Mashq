@@ -58,16 +58,22 @@ def build_prompt(instructions: str, data: dict, schema: dict) -> str:
 
 
 # "\frac" written with one backslash in JSON decodes to a form feed plus "rac".
+MATHS = re.compile(r"\$\$.+?\$\$|(?<!\\)\$.+?(?<!\\)\$", re.S)
+LOST_NEWLINE = re.compile(r"\n(?=(?:eq|e|u|otin|abla|eg|ot|mid|parallel|leq|geq|less|gtr|cong|sim|rightarrow|leftarrow)(?![A-Za-z]))")
 LOST_ESCAPES = {"\b": "\\b", "\f": "\\f", "\t": "\\t", "\r": "\\r"}
 
 
 def repair_latex(value):
     """Restore lost backslashes and use $ for all maths."""
     if isinstance(value, str):
-        value = re.sub(r"\n(?=(?:eq|e|u|otin|abla|eg|ot|mid|parallel|leq|geq|less|gtr|cong|sim|rightarrow|leftarrow)(?![A-Za-z]))", r"\\n", value)
         value = re.sub(r"[\x08\x0c\t\r](?=[A-Za-z])", lambda m: LOST_ESCAPES[m[0]], value)
         value = re.sub(r"(?<!\\)\\\(\s*(.+?)\s*\\\)", r"$\1$", value, flags=re.S)
-        return re.sub(r"(?<!\\)\\\[\s*(.+?)\s*\\\]", r"$$\1$$", value, flags=re.S)
+        value = re.sub(r"(?<!\\)\\\[\s*(.+?)\s*\\\]", r"$$\1$$", value, flags=re.S)
+        # "\neq" written with one backslash decodes to a newline plus "eq". Not every newline is one:
+        # in words, a line that starts with "u = 5" or "e = 2.718" is a real line break.
+        value = MATHS.sub(lambda m: LOST_NEWLINE.sub(r"\\n", m[0]), value)
+        # Maths without $: "x \neq 0" leaves a space before the newline, a real line break does not.
+        return re.sub(r"(?<=[ =(<>{,])" + LOST_NEWLINE.pattern, r"\\n", value)
     if isinstance(value, list):
         return [repair_latex(v) for v in value]
     if isinstance(value, dict):

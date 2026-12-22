@@ -2,24 +2,24 @@
 
 Mashq turns maths textbook PDFs or page photos into practice worksheets and quizzes. A teacher reviews every question before it reaches a student.
 
-> **Status:** version 1 is built and has been tried on a real textbook: two 20-question worksheets from a full chapter. Nemotron as the main model is new and not yet tried on real pages.
+> **Status:** version 1. Tested end to end on a real Sindh Grade 9 textbook: reading pages, writing sheets of 10 to 30 questions, a second sheet from the same settings, answer checking and PDFs. Factorising and product questions have their answers checked by SymPy. Other question types rely on a second model and always show how well they were checked.
 
 ## Run it
 
-Needs Python 3.11 or newer and Google Chrome (used to make the PDFs).
+Needs Python 3.11 or newer and Google Chrome (it makes the PDFs).
 
 ```bash
-cp .env.example .env      # add your NVIDIA_API_KEY and GEMINI_API_KEY
-./run.sh                  # then open http://127.0.0.1:8000
+cp .env.example .env      # then add at least one key: Gemini, Groq or OpenRouter
+./run.sh                  # installs what it needs, then open http://127.0.0.1:8000
 ```
+
+The first start sets up a virtual environment and installs the packages, which takes about half a minute. The **Status** button shows which models are set up and what is missing. With no key, the page says what to add.
 
 To try the screens without a key, run `MASHQ_PROVIDER=fake ./run.sh`. The content is made up.
 
-Run the tests with `.venv/bin/python -m pytest`.
+Run the tests with `.venv/bin/python -m pytest`. They use fake providers and send nothing to a model.
 
-`.env.example` sets `MASHQ_PROVIDER=hybrid` (pages are read by Ollama on this computer, questions by Groq, OpenRouter or Gemini). Without Ollama, set `MASHQ_PROVIDER=nvidia` or `gemini`. With `nvidia`, Nemotron (NVIDIA's API) answers first. When it is busy or rate limited, Gemini takes over, then any backup provider. Set `MASHQ_PROVIDER=gemini` to put Gemini first again. With an `OPENROUTER_API_KEY`, OpenRouter also joins as a pool of models for each job (reading, writing, checking); see `.env.example`.
-
-On the free tiers, NVIDIA and Google may log or use what you send, and NVIDIA's free tier is for trying models, not production. Read the terms and upload no student data.
+With the default `MASHQ_PROVIDER=backup`, Mashq uses Groq, an OpenRouter pool of free models and Gemini, and moves to the next when one is busy or rate limited. You can also run page reading on your own computer with Ollama (off by default, see `.env.example`). The free tiers of these services may log what you send, so upload no student data.
 
 ## Features (version 1)
 
@@ -27,7 +27,7 @@ On the free tiers, NVIDIA and Google may log or use what you send, and NVIDIA's 
 - Worksheets or quizzes for maths, grades 1 to 12 (English medium)
 - Questions taken only from the book's exercises, with new values
 - Choice of question count, difficulty mix and question types
-- Automatic switch from Nemotron to Gemini, or a backup provider, when one is busy
+- Waits and retries by itself when a model is busy, and asks before a job is too big
 - Estimated completion time
 - Answer checking with a second model pass and SymPy
 - Up to five different sheets from the same settings, with a page preview
@@ -52,7 +52,7 @@ Not in version 1: other subjects, board-style model papers, student accounts, on
 | --- | --- |
 | Backend | Python, FastAPI |
 | Client | HTML, CSS, JavaScript |
-| Model | NVIDIA Nemotron, with Gemini as fallback, behind a swappable provider interface |
+| Model | Gemini, Groq and OpenRouter free models (or Ollama on your computer), behind a swappable provider interface |
 | PDF input | PyMuPDF |
 | Maths checking | SymPy |
 | PDF output | HTML, KaTeX, headless Chromium |
@@ -80,7 +80,7 @@ The first target is Ubuntu on a laptop.
 app/
   api/        routes, jobs
   pipeline/   ingest, extract, generate, verify, estimate, render
-  providers/  model interface, gemini, openai_compatible (Nemotron, backups), fake (for tests)
+  providers/  model interface, gemini, openai_compatible (Groq, OpenRouter, Ollama), fake (for tests)
   profiles/   grade profiles
   models/     schemas, database
   static/     web client, KaTeX
@@ -97,4 +97,4 @@ docs/       architecture and build plan
 
 ## Licence
 
-Not chosen yet. Note that PyMuPDF is licensed under AGPL or a commercial licence, which affects this choice.
+GNU Affero General Public License v3.0 (see [LICENSE](LICENSE)). It matches PyMuPDF, which Mashq depends on and which is also AGPL.

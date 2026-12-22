@@ -39,6 +39,7 @@ def _page_out(page: dict) -> dict:
     return {"id": page["id"], "source_id": page["source_id"], "number": page["number"],
             "status": page["status"], "error": page["error"],
             "read_by": data.get("read_by", ""), "seconds": data.get("seconds"),
+            "weak_reader": status.is_weak_reader(data.get("read_by", "")),
             "topics": data.get("topics", []), "unreadable": data.get("unreadable", [])}
 
 
@@ -333,17 +334,10 @@ def create_worksheet(request: Request, body: schemas.WorksheetRequest):
 @router.post("/worksheets/{worksheet_id}/variant")
 def create_variant(request: Request, worksheet_id: int):
     """Another sheet with the same settings but different questions."""
-    with variant_lock:
-        return _create_variant(request, worksheet_id)
-
-
-def _create_variant(request: Request, worksheet_id: int):
     state = _state(request)
     source = _worksheet(state.db, worksheet_id)
     members = _set_members(state.db, source)
-    labels = {w["requested"].get("label", "A") for w in members}
-    free = [letter for letter in "ABCDEFGHIJ" if letter not in labels]
-    if not free:
+    if len(members) >= 10:
         raise HTTPException(400, "A set can have at most 10 sheets.")
     settings = dict(source["requested"])
     exercises = settings.get("exercises") or generate.list_exercises(state.provider, source["content"])
@@ -351,15 +345,23 @@ def _create_variant(request: Request, worksheet_id: int):
     base = settings.get("base_title") or source["title"]
     earlier = [q for w in members for q in _questions(state.db, w["id"])]
     report: dict = {}
+    # Writing takes minutes, so it runs outside the lock. Only choosing the letter and saving are locked,
+    # so two sheets asked for at once never get the same letter.
     records = generate.generate_questions(state.provider, source["grade"], exercises, settings["counts"],
                                           settings["types"], earlier=earlier, report=report)
     settings.update(exercises=exercises, set=set_id, base_title=base)
-    if not source["requested"].get("set"):  # the first sheet becomes Set A
-        state.db.update("worksheets", source["id"], title=f"{base} (Set A)",
-                        requested={**settings, "label": "A"})
-    new_id = state.db.insert(
-        "worksheets", title=f"{base} (Set {free[0]})", mode=source["mode"], grade=source["grade"],
-        requested={**settings, "label": free[0]}, content=source["content"])
+    with variant_lock:
+        source = _worksheet(state.db, worksheet_id)
+        labels = {w["requested"].get("label", "A") for w in _set_members(state.db, source)}
+        free = [letter for letter in "ABCDEFGHIJ" if letter not in labels]
+        if not free:
+            raise HTTPException(400, "A set can have at most 10 sheets.")
+        if not source["requested"].get("set"):  # the first sheet becomes Set A
+            state.db.update("worksheets", source["id"], title=f"{base} (Set A)",
+                            requested={**settings, "label": "A"})
+        new_id = state.db.insert(
+            "worksheets", title=f"{base} (Set {free[0]})", mode=source["mode"], grade=source["grade"],
+            requested={**settings, "label": free[0]}, content=source["content"])
     for record in records:
         state.db.insert("questions", worksheet_id=new_id, **record)
     _refresh_estimate(state.db, new_id)
@@ -390,6 +392,8 @@ def fill_missing(request: Request, worksheet_id: int):
     report: dict = {}
     records = generate.generate_questions(state.provider, sheet["grade"], exercises, missing,
                                           sheet["requested"]["types"], avoid=[q["text"] for q in existing],
+                                          earlier=[q for w in _set_members(state.db, sheet) if w["id"] != worksheet_id
+                                                   for q in _questions(state.db, w["id"])],
                                           report=report)
     for record in records:
         state.db.insert("questions", worksheet_id=worksheet_id, **record)
@@ -419,6 +423,9 @@ def verify_worksheet(request: Request, worksheet_id: int):
     """Check all unchecked questions with a single model request."""
     state = _state(request)
     _worksheet(state.db, worksheet_id)
+    # Factorisations are re-judged by SymPy every time, so an old wrong "verified" cannot stay.
+    for question, status, note in verify.algebra_corrections(_questions(state.db, worksheet_id)):
+        state.db.update("questions", question["id"], check_status=status, check_note=note[:600])
     pending = [q for q in _questions(state.db, worksheet_id) if q["check_status"] == "unchecked"]
     if pending:
         for question, result in zip(pending, verify.verify_questions(state.provider, pending)):
@@ -481,9 +488,11 @@ def regenerate(request: Request, question_id: int):
     exercises = worksheet["requested"].get("exercises") or generate.list_exercises(
         state.provider, worksheet["content"])
     types = worksheet["requested"]["types"] if question["type"] == "matching" else [question["type"]]
+    others = [q for w in _set_members(state.db, worksheet) if w["id"] != worksheet["id"]
+              for q in _questions(state.db, w["id"])]  # never repeat a question from another sheet of the set
     record = generate.generate_questions(
         state.provider, worksheet["grade"], exercises, {question["difficulty"]: 1},
-        types, avoid)[0]
+        types, avoid, earlier=others)[0]
     state.db.update("questions", question_id, **record, check_status="unchecked", check_note="",
                     approved=False, image_path=None)
     _refresh_estimate(state.db, worksheet["id"])
